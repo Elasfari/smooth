@@ -17,9 +17,19 @@ smooth-motion.workspace = true
 smooth-compose.workspace = true
 smooth-platform.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 windows.workspace = true
 windows-core.workspace = true
 windows-numerics.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+tiny-skia.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+wayland-protocols-wlr.workspace = true
+x11rb.workspace = true
+libc.workspace = true
 
 [build-dependencies]
 winresource = "0.1"

@@ -22,6 +22,7 @@ use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
+use smooth_platform::Result;
 use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -29,8 +30,9 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
-use windows::core::Result;
+#[cfg(windows)]
 use windows::Win32::System::WinRT::*;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Things that happen at a time.
@@ -388,6 +390,7 @@ impl App {
     pub fn main_loop(&mut self) {
         while !self.quit {
             let next = self.settle();
+            #[cfg(windows)]
             // The compositor sends what was changed from inside `GetMessageW`. Waiting in any
             // other way, however similar, leaves its changes lying around until something else happens.
             unsafe {
@@ -411,6 +414,17 @@ impl App {
                     DispatchMessageW(&m);
                 }
             }
+            #[cfg(not(windows))]
+            {
+                let animating = win::present_all(Instant::now());
+                let due = next.is_some_and(|t| t <= Instant::now());
+                if !due {
+                    let ms = if animating { 8 } else { next.map_or(60_000, |t| t.saturating_duration_since(Instant::now()).as_millis().min(60_000) as u64 + 1) };
+                    win::pump(ms);
+                } else {
+                    win::pump(0);
+                }
+            }
             while let Some(e) = win::next() {
                 self.event(e);
             }
@@ -426,6 +440,8 @@ impl App {
             }
         }
         self.leave();
+        #[cfg(not(windows))]
+        win::cleanup_ipc();
     }
 
     /// Repaint what changed and find out when something happens next.
@@ -2093,6 +2109,7 @@ impl App {
 
     fn timer_done(&mut self) {
         let Some(t) = self.st.timer.take() else { return };
+        #[cfg(windows)]
         unsafe {
             let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
         }
@@ -2247,14 +2264,22 @@ fn step_aside_game(enabled: bool, was_game: bool, covered: bool, front_is_game: 
 
 /// Start the interface and stay in it until the end.
 pub fn start(run: Run) -> Result<()> {
-    unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
-    // Animations need it for as long as the thread runs.
-    let _queue =
-        unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
-    // For dragging things onto the bar.
-    unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
-    App::new(run)?.main_loop();
-    Ok(())
+    #[cfg(windows)]
+    {
+        unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
+        // Animations need it for as long as the thread runs.
+        let _queue =
+            unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
+        // For dragging things onto the bar.
+        unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
+        App::new(run)?.main_loop();
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        App::new(run)?.main_loop();
+        Ok(())
+    }
 }
 
 fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BANDS]) -> Option<[f32; os::audio::BANDS]> {

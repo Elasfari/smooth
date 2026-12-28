@@ -6,17 +6,39 @@ use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
 use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
 use smooth_compose::play;
+#[cfg(not(windows))]
+use smooth_compose::visual::{AsVisualNode, ContainerVisual, SpriteVisual, Vector2, Vector3, Visual};
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
 use smooth_core::config::Edge;
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Spring};
+#[cfg(not(windows))]
+use smooth_platform::Result;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+#[cfg(not(windows))]
+macro_rules! h {
+    ($s:expr) => {
+        $s
+    };
+}
+#[cfg(windows)]
 use windows::core::*;
+#[cfg(windows)]
 use windows::UI::Composition::*;
+#[cfg(windows)]
 use windows_numerics::{Vector2, Vector3};
+
+#[cfg(windows)]
+pub(crate) fn map_compose<T>(r: Result<T>) -> Result<T> {
+    r
+}
+#[cfg(not(windows))]
+pub(crate) fn map_compose<T>(r: std::result::Result<T, String>) -> Result<T> {
+    r.map_err(Into::into)
+}
 
 /// What painting needs to know.
 pub struct Cx<'a> {
@@ -186,7 +208,7 @@ impl Body {
         let h = (self.area.h * self.area.h / self.total.max(1.0)).max(24.0);
         let y = (self.area.h - h) * self.scroll / self.limit().max(1.0);
         self.thumb.SetSize(Vector2 { X: (3.0 * k).round(), Y: h * k })?;
-        glide(&self.thumb, ((self.area.w - 4.0) * k).round(), y * k, spring)
+        map_compose(glide(&self.thumb, ((self.area.w - 4.0) * k).round(), y * k, spring))
     }
     fn go(&mut self, cx: &Cx, w: &What, to: f32, spring: Option<Spring>) -> Result<()> {
         let to = to.clamp(0.0, self.limit());
@@ -203,7 +225,7 @@ impl Body {
             a.InsertKeyFrame(t, v)?;
         }
         a.SetDuration(smooth_compose::glass::span(Duration::from_millis(900)))?;
-        self.thumb.StartAnimation(h!("Opacity"), &a)
+        map_compose(self.thumb.StartAnimation(h!("Opacity"), &a))
     }
     /// Begin where the page before this one had got to.
     fn resume(&mut self, cx: &Cx, w: &What, at: f32) -> Result<()> {
@@ -286,10 +308,16 @@ impl Page {
         })
     }
 
+    #[cfg(windows)]
     fn drop_part(&self, v: &impl Interface) {
         if let Ok(v) = v.cast::<Visual>() {
             let _ = self.root.Children().and_then(|c| c.Remove(&v));
         }
+    }
+
+    #[cfg(not(windows))]
+    fn drop_part(&self, v: &impl AsVisualNode) {
+        let _ = self.root.Children().and_then(|c| c.Remove(v));
     }
 
     /// The list that was there fades out under the new one, then goes.
@@ -549,15 +577,16 @@ impl Page {
         let Some((_, l)) = self.sprites.get(key).and_then(|l| l.pic.as_ref()) else { return Ok(()) };
         let up = if cx.st.cfg.bar.edge == Edge::Bottom { cx.scale } else { -cx.scale };
         let v: Visual = l.visual.cast()?;
-        match p {
-            _ if cx.motion.reduced => Ok(()),
+        let r = match p {
+            _ if cx.motion.reduced => return Ok(()),
             Poke::Down => scale(&v, None, 0.8, cx.motion.feedback(), Duration::ZERO),
             Poke::Up => scale(&v, None, 1.0, cx.motion.bounce(), Duration::ZERO),
             Poke::Hop(_) if cx.motion.hop().is_zero() => scale(&v, None, 1.0, cx.motion.bounce(), Duration::ZERO),
             // A smaller hop takes less time.
             Poke::Hop(high) => play::hop(&v, high * up, cx.motion.hop().mul_f32((high / LEAP).sqrt().min(1.0))),
             Poke::Dip => play::dip(&v, 7.0 * up, cx.motion.bounce()),
-        }
+        };
+        map_compose(r)
     }
     /// The pictures come out one after another, starting at the pointer. `x` is where that is on the page.
     pub fn emerge(&self, cx: &Cx, x: f32, after: Duration) -> Result<()> {
@@ -578,7 +607,7 @@ impl Page {
             return Ok(());
         }
         match self.sprites.values().find(|l| l.sprite.draw == Drawn::Mark).and_then(|l| l.pic.as_ref()) {
-            Some((_, l)) => go(&l.visual, h!("RotationAngleInDegrees"), None, if on { 90.0 } else { 0.0 }, cx.motion.panel(), Duration::ZERO),
+            Some((_, l)) => map_compose(go(&l.visual, h!("RotationAngleInDegrees"), None, if on { 90.0 } else { 0.0 }, cx.motion.panel(), Duration::ZERO)),
             None => Ok(()),
         }
     }
@@ -641,6 +670,7 @@ impl Page {
         })
     }
     /// Whether something in the scrolled part can be seen.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn in_view(&self, r: Rect) -> bool {
         self.body.as_ref().is_none_or(|b| r.bottom() > b.area.y + 2.0 && r.y < b.area.bottom() - 2.0)
     }
@@ -726,7 +756,7 @@ impl Page {
                     self.root.Children()?.InsertAtTop(&f.visual)?;
                     self.focus = Some(f);
                 }
-                self.focus.as_ref().unwrap().go(px(r, k), q * k, None, Duration::ZERO)
+                map_compose(self.focus.as_ref().unwrap().go(px(r, k), q * k, None, Duration::ZERO))
             }
             Place::Body(_) => {
                 let Some(b) = &mut self.body else { return Ok(()) };
@@ -759,7 +789,7 @@ impl Page {
 
     fn leave(&self, time: Duration) -> Result<()> {
         fade(&self.root, None, 0.0, time, Duration::ZERO)?;
-        fade(&self.above, None, 0.0, time, Duration::ZERO)
+        map_compose(fade(&self.above, None, 0.0, time, Duration::ZERO))
     }
     fn remove(&self, glass: &Glass) {
         let _ = glass.content.Children().and_then(|c| c.Remove(&self.root));
@@ -853,7 +883,7 @@ impl Surface {
             self.page.paint(cx, &self.glass, what, r, false)?;
         }
         self.rect = r;
-        self.glass.move_to(self.shape(cx, r), spring)
+        map_compose(self.glass.move_to(self.shape(cx, r), spring))
     }
     /// Colours or sizes changed: start over, without a transition.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {

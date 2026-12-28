@@ -31,7 +31,7 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     }
     let ext = std::path::Path::new(key).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     // An icon chosen by the user.
-    if key.contains(":\\") && ["png", "jpg", "jpeg", "ico", "webp", "bmp"].contains(&ext.as_str()) {
+    if (key.contains(":\\") || key.starts_with('/')) && ["png", "jpg", "jpeg", "ico", "webp", "bmp"].contains(&ext.as_str()) {
         return image::load(key, 96).ok();
     }
     // Without an icon in the program Windows would only give a blank one.
