@@ -523,6 +523,20 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         st.wallpaper = Some(Bitmap::new(p.w, p.h, p.bgra));
     }
     st.pal = Palette::new(dark, st.accent, st.cfg.look.tint);
+    if st.wallpaper.is_none() && accent.is_none() {
+        let (w, h) = (256u32, 144u32);
+        let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+        for _y in 0..h {
+            for x in 0..w {
+                let t = x as f32 / (w - 1) as f32;
+                let r = (0x3a as f32 + (0xb0 - 0x3a) as f32 * t).round() as u8;
+                let g = (0x4a as f32 + (0x68 - 0x4a) as f32 * t).round() as u8;
+                let b = (0x7a as f32 + (0x8c - 0x7a) as f32 * t).round() as u8;
+                bgra.extend_from_slice(&[b, g, r, 255]);
+            }
+        }
+        st.wallpaper = Some(Bitmap::new(w, h, bgra));
+    }
     let app = |id: &str, name: &str, t: &str| os::apps::App { id: id.into(), name: name.into(), target: t.into(), ..Default::default() };
     st.apps = vec![
         app("Microsoft.Windows.Explorer", "Explorer", ""),

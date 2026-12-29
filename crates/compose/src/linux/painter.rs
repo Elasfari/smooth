@@ -38,12 +38,19 @@ pub struct Shared {
 }
 
 impl Shared {
+    fn default_family(fs: &FontSystem) -> Option<String> {
+        const PREFERRED: &[&str] = &["Ubuntu", "Inter", "Cantarell", "Adwaita Sans", "Liberation Sans", "Noto Sans", "Roboto"];
+        PREFERRED.iter().find(|&&name| fs.db().faces().any(|f| f.families.iter().any(|(fam, _)| fam.eq_ignore_ascii_case(name)))).map(|&name| name.to_string())
+    }
+
     pub fn new() -> super::Result<Self> {
-        Ok(Self { font_system: RefCell::new(FontSystem::new()), swash: RefCell::new(SwashCache::new()), family: RefCell::new(None), widths: RefCell::new(HashMap::new()), cut: RefCell::new(None) })
+        let fs = FontSystem::new();
+        let family = Self::default_family(&fs);
+        Ok(Self { font_system: RefCell::new(fs), swash: RefCell::new(SwashCache::new()), family: RefCell::new(family), widths: RefCell::new(HashMap::new()), cut: RefCell::new(None) })
     }
 
     pub fn set_family(&self, name: &str) {
-        let next = if name.is_empty() || !self.has_family(name) { None } else { Some(name.to_string()) };
+        let next = if name.is_empty() || !self.has_family(name) { Self::default_family(&self.font_system.borrow()) } else { Some(name.to_string()) };
         *self.family.borrow_mut() = next;
         self.widths.borrow_mut().clear();
     }
