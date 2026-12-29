@@ -75,6 +75,16 @@ impl<'b, 'a> DrawCtx<'b, 'a> {
         }
     }
 
+    fn round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, filled: bool) {
+        if let Some(p) = super::visual::rounded_rect_path(x, y, w, h, r) {
+            if filled {
+                self.fill(&p);
+            } else {
+                self.stroke(&p);
+            }
+        }
+    }
+
     fn arc(&mut self, cx: f32, cy: f32, r: f32, start_deg: f32, end_deg: f32) {
         let steps = 20;
         let mut pb = PathBuilder::new();
@@ -99,7 +109,7 @@ pub fn draw_icon(pm: &mut PixmapMut, base: Transform, clip: Option<&Mask>, glyph
     let ox = a.cx() - size * 0.5;
     let oy = a.cy() - size * 0.5;
     let xf = base.pre_translate(ox, oy).pre_scale(s, s);
-    let mut ctx = DrawCtx { pm, xf, clip, col, stroke_w: 1.9 };
+    let mut ctx = DrawCtx { pm, xf, clip, col, stroke_w: 1.85 };
 
     match glyph {
         // SETTINGS
@@ -187,13 +197,23 @@ pub fn draw_icon(pm: &mut PixmapMut, base: Transform, clip: Option<&Mask>, glyph
         }
         // LOCK
         '\u{E72E}' => {
-            ctx.rect(5.5, 10.5, 13.0, 9.5, false);
-            ctx.arc(12.0, 10.5, 4.0, 180.0, 360.0);
+            ctx.round_rect(5.5, 10.5, 13.0, 9.5, 2.2, false);
+            ctx.arc(12.0, 10.5, 3.8, 180.0, 360.0);
+            ctx.circle(12.0, 15.0, 1.1, true);
         }
         // MOON / NIGHT
         '\u{E708}' | '\u{F08C}' => {
-            ctx.arc(13.0, 12.0, 7.5, 65.0, 295.0);
-            ctx.arc(16.0, 10.0, 5.5, 100.0, 260.0);
+            let mut pb = PathBuilder::new();
+            pb.move_to(13.2, 4.4);
+            pb.cubic_to(7.8, 5.2, 4.4, 9.6, 5.2, 14.4);
+            pb.cubic_to(6.0, 18.8, 11.0, 20.8, 16.2, 18.6);
+            pb.cubic_to(17.5, 18.0, 18.6, 17.0, 19.2, 15.8);
+            pb.cubic_to(14.8, 16.8, 11.0, 14.2, 10.4, 10.2);
+            pb.cubic_to(10.0, 7.8, 11.1, 5.6, 13.2, 4.4);
+            pb.close();
+            if let Some(p) = pb.finish() {
+                ctx.stroke(&p);
+            }
         }
         // SIGN_OUT
         '\u{F3B1}' => {
@@ -222,11 +242,18 @@ pub fn draw_icon(pm: &mut PixmapMut, base: Transform, clip: Option<&Mask>, glyph
         }
         // BELL
         '\u{EA8F}' => {
-            ctx.arc(12.0, 10.5, 5.5, 180.0, 360.0);
-            ctx.line(6.5, 10.5, 5.5, 16.5);
-            ctx.line(17.5, 10.5, 18.5, 16.5);
-            ctx.line(4.5, 16.5, 19.5, 16.5);
-            ctx.circle(12.0, 19.0, 1.3, true);
+            let mut pb = PathBuilder::new();
+            pb.move_to(5.0, 16.8);
+            pb.cubic_to(6.6, 15.2, 6.8, 12.6, 7.0, 10.2);
+            pb.cubic_to(7.3, 7.1, 9.3, 5.4, 12.0, 5.4);
+            pb.cubic_to(14.7, 5.4, 16.7, 7.1, 17.0, 10.2);
+            pb.cubic_to(17.2, 12.6, 17.4, 15.2, 19.0, 16.8);
+            pb.close();
+            if let Some(p) = pb.finish() {
+                ctx.stroke(&p);
+            }
+            ctx.line(12.0, 3.6, 12.0, 5.4);
+            ctx.arc(12.0, 17.2, 2.3, 15.0, 165.0);
         }
         // CALENDAR
         '\u{E787}' => {
@@ -381,10 +408,30 @@ pub fn draw_icon(pm: &mut PixmapMut, base: Transform, clip: Option<&Mask>, glyph
             ctx.circle(12.0, 8.0, 3.5, false);
             ctx.arc(12.0, 19.5, 6.5, 195.0, 345.0);
         }
-        // BRUSH / PICKER / EDIT
-        '\u{E771}' | '\u{EF3C}' | '\u{E70F}' => {
-            ctx.line(5.5, 18.5, 18.0, 6.0);
-            ctx.line(15.0, 5.0, 19.0, 9.0);
+        // BRUSH
+        '\u{E771}' => {
+            ctx.poly(&[(18.4, 3.8), (20.2, 5.6), (12.8, 13.0), (11.0, 11.2)], true, false);
+            let mut pb = PathBuilder::new();
+            pb.move_to(10.6, 11.6);
+            pb.cubic_to(7.5, 11.8, 6.2, 14.0, 6.0, 16.2);
+            pb.cubic_to(5.8, 17.6, 4.8, 18.8, 3.8, 19.6);
+            pb.cubic_to(6.8, 19.8, 9.8, 18.6, 11.2, 16.4);
+            pb.cubic_to(12.2, 14.8, 12.2, 13.2, 11.8, 12.6);
+            pb.close();
+            if let Some(p) = pb.finish() {
+                ctx.fill(&p);
+            }
+        }
+        // PICKER (eyedropper)
+        '\u{EF3C}' => {
+            ctx.circle(17.8, 6.2, 2.5, true);
+            ctx.line(12.6, 6.8, 17.2, 11.4);
+            ctx.poly(&[(13.8, 8.2), (15.8, 10.2), (8.0, 18.0), (4.8, 19.2), (6.0, 16.0)], true, false);
+        }
+        // EDIT (pencil)
+        '\u{E70F}' => {
+            ctx.poly(&[(16.4, 4.0), (20.0, 7.6), (8.4, 19.2), (4.6, 19.4), (4.8, 15.6)], true, false);
+            ctx.line(14.2, 6.2, 17.8, 9.8);
         }
         // APPS
         '\u{E71D}' => {
@@ -412,8 +459,9 @@ pub fn draw_icon(pm: &mut PixmapMut, base: Transform, clip: Option<&Mask>, glyph
         }
         // PICTURE
         '\u{E8B9}' => {
-            ctx.rect(4.5, 5.5, 15.0, 13.0, false);
-            ctx.poly(&[(6.0, 16.5), (10.5, 11.5), (14.0, 15.0), (16.5, 12.5), (18.5, 16.5)], false, false);
+            ctx.round_rect(3.8, 5.0, 16.4, 14.0, 2.4, false);
+            ctx.circle(8.4, 9.3, 1.35, true);
+            ctx.poly(&[(5.2, 17.2), (9.8, 12.6), (12.6, 15.2), (15.6, 11.8), (18.8, 17.2)], false, false);
         }
         // MORE
         '\u{E712}' => {
@@ -421,8 +469,32 @@ pub fn draw_icon(pm: &mut PixmapMut, base: Transform, clip: Option<&Mask>, glyph
                 ctx.circle(x, 12.0, 1.5, true);
             }
         }
-        // LEAF / SPEED / BOLT / FOCUS
-        '\u{EC0A}' | '\u{EC4A}' | '\u{E945}' | '\u{F272}' => {
+        // FOCUS (concentric target rings)
+        '\u{F272}' => {
+            ctx.circle(12.0, 12.0, 8.0, false);
+            ctx.circle(12.0, 12.0, 4.4, false);
+            ctx.circle(12.0, 12.0, 1.5, true);
+        }
+        // LEAF
+        '\u{EC0A}' => {
+            let mut pb = PathBuilder::new();
+            pb.move_to(5.5, 18.5);
+            pb.cubic_to(5.5, 9.5, 10.5, 5.5, 18.5, 5.5);
+            pb.cubic_to(18.5, 13.5, 14.5, 18.5, 5.5, 18.5);
+            pb.close();
+            if let Some(p) = pb.finish() {
+                ctx.stroke(&p);
+            }
+            ctx.line(5.5, 18.5, 13.5, 10.5);
+        }
+        // SPEED (gauge)
+        '\u{EC4A}' => {
+            ctx.arc(12.0, 13.8, 7.8, 150.0, 390.0);
+            ctx.circle(12.0, 13.8, 1.5, true);
+            ctx.line(12.0, 13.8, 16.5, 9.0);
+        }
+        // BOLT
+        '\u{E945}' => {
             ctx.poly(&[(13.5, 3.5), (6.5, 13.0), (11.5, 13.0), (10.5, 20.5), (17.5, 11.0), (12.5, 11.0)], true, false);
         }
         // CODE
@@ -436,10 +508,18 @@ pub fn draw_icon(pm: &mut PixmapMut, base: Transform, clip: Option<&Mask>, glyph
             ctx.poly(&[(4.5, 11.5), (12.0, 5.0), (19.5, 11.5)], false, false);
             ctx.poly(&[(7.0, 11.0), (7.0, 19.0), (17.0, 19.0), (17.0, 11.0)], false, false);
         }
-        // HIDE / SCREEN / WINDOW / CAST
-        '\u{ED1A}' | '\u{E7F4}' | '\u{E8A7}' | '\u{EC15}' => {
-            ctx.rect(4.0, 5.5, 16.0, 11.5, false);
-            ctx.line(8.5, 19.5, 15.5, 19.5);
+        // CAST
+        '\u{EC15}' => {
+            ctx.poly(&[(3.5, 8.5), (3.5, 5.5), (20.5, 5.5), (20.5, 18.5), (14.2, 18.5)], false, false);
+            ctx.circle(4.3, 17.7, 1.15, true);
+            ctx.arc(3.8, 18.2, 4.4, -90.0, 0.0);
+            ctx.arc(3.8, 18.2, 8.0, -90.0, 0.0);
+        }
+        // HIDE / SCREEN / WINDOW
+        '\u{ED1A}' | '\u{E7F4}' | '\u{E8A7}' => {
+            ctx.round_rect(3.8, 5.2, 16.4, 11.4, 2.0, false);
+            ctx.line(12.0, 16.6, 12.0, 19.2);
+            ctx.line(8.2, 19.4, 15.8, 19.4);
         }
         // TODO
         '\u{E9D5}' => {
@@ -454,7 +534,14 @@ pub fn draw_icon(pm: &mut PixmapMut, base: Transform, clip: Option<&Mask>, glyph
             ctx.line(12.0, 15.0, 12.0, 20.5);
         }
         // ACCESS / KEY / STOP
-        '\u{E776}' => ctx.circle(12.0, 12.0, 7.0, false),
+        '\u{E776}' => {
+            ctx.circle(12.0, 12.0, 8.8, false);
+            ctx.circle(12.0, 7.2, 1.4, true);
+            ctx.line(7.2, 10.6, 16.8, 10.6);
+            ctx.line(12.0, 10.6, 12.0, 14.2);
+            ctx.line(12.0, 14.2, 9.2, 18.0);
+            ctx.line(12.0, 14.2, 14.8, 18.0);
+        }
         '\u{E8D7}' => {
             ctx.circle(8.5, 12.0, 3.5, false);
             ctx.line(12.0, 12.0, 20.0, 12.0);

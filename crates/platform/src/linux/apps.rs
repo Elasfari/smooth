@@ -168,21 +168,45 @@ fn find_icon_file(name: &str, px: i32) -> Option<PathBuf> {
     let mut roots = Vec::new();
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         roots.push(home.join(".local/share/icons"));
+        roots.push(home.join(".local/share/flatpak/exports/share/icons"));
         roots.push(home.join(".icons"));
     }
     roots.push(PathBuf::from("/usr/share/icons"));
     roots.push(PathBuf::from("/usr/local/share/icons"));
+    roots.push(PathBuf::from("/var/lib/flatpak/exports/share/icons"));
 
-    let size_dirs = if px >= 96 { ["128x128", "256x256", "96x96", "64x64", "48x48", "32x32"] } else { ["64x64", "48x48", "96x96", "128x128", "256x256", "32x32"] };
-    let themes = ["hicolor", "Adwaita", "breeze", "Yaru", "Papirus"];
+    let size_dirs = if px >= 96 {
+        ["256x256@2x", "128x128@2x", "128x128", "256x256", "96x96", "64x64@2x", "64x64", "48x48@2x", "48x48", "32x32"]
+    } else {
+        ["64x64@2x", "48x48@2x", "64x64", "48x48", "96x96", "128x128", "256x256", "32x32", "256x256@2x", "128x128@2x"]
+    };
+    let pref_themes = ["Yaru", "Adwaita", "hicolor", "breeze", "Papirus", "elementary"];
     let categories = ["apps", "devices", "places", "mimetypes", "status"];
 
+    let mut themes: Vec<String> = pref_themes.iter().map(|s| (*s).to_string()).collect();
     for root in &roots {
-        for theme in themes {
+        if let Ok(rd) = fs::read_dir(root) {
+            for e in rd.flatten() {
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    let t = e.file_name().to_string_lossy().into_owned();
+                    if !themes.contains(&t) {
+                        themes.push(t);
+                    }
+                }
+            }
+        }
+    }
+
+    for root in &roots {
+        for theme in &themes {
+            let base = root.join(theme);
+            if !base.is_dir() {
+                continue;
+            }
             for sz in size_dirs {
                 for cat in categories {
                     for ext in ["png", "webp", "ico"] {
-                        let cand = root.join(theme).join(sz).join(cat).join(format!("{name}.{ext}"));
+                        let cand = base.join(sz).join(cat).join(format!("{name}.{ext}"));
                         if cand.is_file() {
                             return Some(cand);
                         }
@@ -192,12 +216,32 @@ fn find_icon_file(name: &str, px: i32) -> Option<PathBuf> {
         }
     }
     for pix in ["/usr/share/pixmaps", "/usr/local/share/pixmaps"] {
-        for ext in ["png", "jpg", "ico", ""] {
+        for ext in ["png", "jpg", "webp", "ico", ""] {
             let file = if ext.is_empty() { name.to_string() } else { format!("{name}.{ext}") };
             let cand = Path::new(pix).join(file);
             if cand.is_file() {
                 return Some(cand);
             }
+        }
+    }
+    for root in &roots {
+        for theme in &themes {
+            let base = root.join(theme);
+            if !base.is_dir() {
+                continue;
+            }
+            for cat in categories {
+                let cand = base.join("scalable").join(cat).join(format!("{name}.svg"));
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    for pix in ["/usr/share/pixmaps", "/usr/local/share/pixmaps"] {
+        let cand = Path::new(pix).join(format!("{name}.svg"));
+        if cand.is_file() {
+            return Some(cand);
         }
     }
     None
@@ -211,6 +255,14 @@ pub fn icon(id: &str, px: i32) -> Option<Pixels> {
     let icon_name = CATALOG.get().and_then(|c| c.lock().ok()).and_then(|g| g.get(key).or_else(|| g.get(id)).map(|c| c.icon.clone())).unwrap_or_else(|| key.to_string());
 
     let path = find_icon_file(&icon_name, px).or_else(|| find_icon_file(key, px)).or_else(|| find_icon_file(&key.to_lowercase(), px))?;
+    if path.extension().and_then(|s| s.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+        let sz = px.max(16).to_string();
+        let out = Command::new("rsvg-convert").args(["-w", &sz, "-h", &sz]).arg(&path).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        return image::decode(&out.stdout, px.max(16) as u32).ok();
+    }
     image::load(&path.to_string_lossy(), px.max(16) as u32).ok()
 }
 
