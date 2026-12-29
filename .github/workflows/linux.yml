@@ -29,9 +29,36 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked
-      - name: Headless render smoke tests
+      - name: Headless render previews & truncation report
         run: |
-          ./target/release/smooth --render bar bar.png
-          ./target/release/smooth --render home home.png
-          ./target/release/smooth --render start start.png
-          test -s bar.png && test -s home.png && test -s start.png
+          mkdir -p renders
+          : > renders/cut-report.txt
+          render() {
+            local file="$1"
+            shift
+            echo "[$file]" >> renders/cut-report.txt
+            ./target/release/smooth --render "$1" "renders/$file" "${@:2}" 2>> renders/cut-report.txt
+            test -s "renders/$file"
+          }
+          render bar-dark.png bar
+          render bar-light.png bar light
+          render home-dark.png home
+          render home-light.png home light
+          render home-de.png home de
+          render home-ru.png home ru
+          render start-dark.png start
+          render start-light.png start light
+          render quick-dark.png quick
+          render quick-de.png quick de
+          render settings-general-de.png settings-general de
+          render switcher-dark.png switcher
+          render weather-dark.png weather
+          cat renders/cut-report.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smooth-linux-renders
+          path: renders/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smooth-linux-x64
+          path: target/release/smooth
