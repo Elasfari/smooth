@@ -8,6 +8,7 @@ fn wait(ms: u64) {
     std::thread::sleep(std::time::Duration::from_millis(ms));
 }
 fn main() {
+    #[cfg(windows)]
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
     }

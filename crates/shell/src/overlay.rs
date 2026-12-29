@@ -8,6 +8,8 @@ use crate::views;
 use crate::win;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
+#[cfg(not(windows))]
+use smooth_compose::visual::{ContainerVisual, DesktopWindowTarget};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
 use smooth_core::config::{Edge, Island};
 use smooth_core::{rect, Rect};
@@ -15,11 +17,17 @@ use smooth_motion::Motion;
 use smooth_platform::taskbar::Strip;
 use smooth_platform::util::Monitor;
 use smooth_platform::wins::Landing;
+#[cfg(not(windows))]
+use smooth_platform::Result;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows::core::*;
+#[cfg(windows)]
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
+#[cfg(windows)]
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
+#[cfg(windows)]
 use windows::UI::Composition::*;
 
 /// Something open on a screen.
@@ -189,7 +197,14 @@ impl Overlay {
         let scale = m.scale * st.cfg.general.size.factor();
         let c = &gfx.compositor;
         // Not the topmost layer: live pictures of windows go above it.
+        #[cfg(windows)]
         let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(smooth_platform::util::hwnd(show), false)? };
+        #[cfg(not(windows))]
+        let target = {
+            let t = DesktopWindowTarget::new();
+            win::attach_target(show, t.clone());
+            t
+        };
         let root = c.CreateContainerVisual()?;
         target.SetRoot(&root)?;
         let (bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
@@ -826,7 +841,7 @@ impl Overlay {
         }
         let v = self.held.as_ref().unwrap();
         v.at((at.0 - self.m.x) as f32, (at.1 - self.m.y) as f32)?;
-        v.lean(lean, motion.swing())
+        crate::surface::map_compose(v.lean(lean, motion.swing()))
     }
     /// The button is up. What was held goes into the program below, or is gone at once.
     pub fn let_go(&mut self, motion: Motion, gently: bool) {

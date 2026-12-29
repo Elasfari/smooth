@@ -539,7 +539,8 @@ pub enum Click {
 }
 
 /// Tell the icon's owner it was clicked at a point on screen. `place`: where the icon itself is.
-pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
+pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: crate::IntRect) {
+    let place: RECT = place.into();
     unsafe {
         if i.callback == 0 || !IsWindow(Some(hwnd(i.hwnd))).as_bool() {
             return;
