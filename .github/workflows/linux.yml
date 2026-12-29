@@ -24,7 +24,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Install runtime fonts for render smoke test
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-ubuntu fonts-dejavu-core
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
