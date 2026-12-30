@@ -152,7 +152,19 @@ static WAKE_PIPE: OnceLock<[i32; 2]> = OnceLock::new();
 static IPC_LISTENER: OnceLock<Mutex<Option<UnixListener>>> = OnceLock::new();
 static IPC_BOUND: AtomicBool = AtomicBool::new(false);
 
-type PendingRegion = ((i32, i32), Vec<(i32, i32, i32, i32, i32)>);
+type PendingRegion = Vec<(i32, i32, i32, i32, i32)>;
+
+// Linux keeps one full-monitor window (`place` is a no-op), so monitor-local boxes already match window coords.
+fn region_rects(boxes: &[(i32, i32, i32, i32, i32)]) -> Vec<(i32, i32, i32, i32)> {
+    boxes
+        .iter()
+        .filter_map(|&(l, t, r, b, _)| {
+            let w = r - l + 1;
+            let h = b - t + 1;
+            (w > 0 && h > 0).then_some((l, t, w, h))
+        })
+        .collect()
+}
 
 fn wake_fds() -> [i32; 2] {
     *WAKE_PIPE.get_or_init(|| unsafe {
@@ -861,15 +873,10 @@ mod wl {
             (show_id, input_id)
         }
 
-        pub fn set_region(&mut self, input_id: isize, origin: (i32, i32), boxes: &[(i32, i32, i32, i32, i32)]) {
+        pub fn set_region(&mut self, input_id: isize, boxes: &[(i32, i32, i32, i32, i32)]) {
             let reg = self.st.compositor.create_region(&self.qh, ());
-            let (ox, oy) = origin;
-            for &(l, t, r, b, _) in boxes {
-                let w = (r - l + 1).max(0);
-                let h = (b - t + 1).max(0);
-                if w > 0 && h > 0 {
-                    reg.add(l - ox, t - oy, w, h);
-                }
+            for (x, y, rw, rh) in region_rects(boxes) {
+                reg.add(x, y, rw, rh);
             }
             if let Some(w) = self.st.windows.iter_mut().find(|w| w.input_id == input_id || w.show_id == input_id) {
                 if w.input_visible {
@@ -879,7 +886,7 @@ mod wl {
                     w.surf.set_input_region(Some(&empty));
                     empty.destroy();
                 }
-                w.pending_region = Some((origin, boxes.to_vec()));
+                w.pending_region = Some(boxes.to_vec());
                 w.surf.commit();
             }
             reg.destroy();
@@ -902,9 +909,9 @@ mod wl {
                     w.surf.set_input_region(Some(&empty));
                     empty.destroy();
                     w.surf.commit();
-                } else if let Some((origin, boxes)) = w.pending_region.clone() {
+                } else if let Some(boxes) = w.pending_region.clone() {
                     let _ = w;
-                    self.set_region(id, origin, &boxes);
+                    self.set_region(id, &boxes);
                 }
             }
             let _ = self.conn.flush();
@@ -919,6 +926,27 @@ mod wl {
                     let _ = self.conn.flush();
                 }
             }
+        }
+
+        pub fn destroy(&mut self, id: isize) {
+            let Some(pos) = self.st.windows.iter().position(|w| w.show_id == id || w.input_id == id) else {
+                return;
+            };
+            let w = self.st.windows.remove(pos);
+            if self.st.pointer_win == w.input_id {
+                self.st.pointer_win = 0;
+            }
+            if let Some(l) = w.layer {
+                l.destroy();
+            }
+            if let Some(t) = w.xdg_top {
+                t.destroy();
+            }
+            if let Some(s) = w.xdg_surf {
+                s.destroy();
+            }
+            w.surf.destroy();
+            let _ = self.conn.flush();
         }
 
         pub fn set_zone(&mut self, id: isize, edge: Edge, height: i32) {
@@ -1137,24 +1165,24 @@ mod x11 {
             Ok((show_id, input_id))
         }
 
-        pub fn set_region(&mut self, input_id: isize, origin: (i32, i32), boxes: &[(i32, i32, i32, i32, i32)]) {
+        pub fn set_region(&mut self, input_id: isize, boxes: &[(i32, i32, i32, i32, i32)]) {
             let Some(w) = self.windows.iter_mut().find(|w| w.input_id == input_id || w.show_id == input_id) else {
                 return;
             };
-            let (ox, oy) = origin;
             let rects: Vec<Rectangle> = if w.input_visible {
-                boxes
-                    .iter()
-                    .filter_map(|&(l, t, r, b, _)| {
-                        let rw = (r - l + 1).max(0) as u16;
-                        let rh = (b - t + 1).max(0) as u16;
-                        (rw > 0 && rh > 0).then_some(Rectangle { x: (l - ox) as i16, y: (t - oy) as i16, width: rw, height: rh })
+                region_rects(boxes)
+                    .into_iter()
+                    .map(|(x, y, rw, rh)| Rectangle {
+                        x: x.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                        y: y.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                        width: rw.min(u16::MAX as i32) as u16,
+                        height: rh.min(u16::MAX as i32) as u16,
                     })
                     .collect()
             } else {
                 Vec::new()
             };
-            w.pending_region = Some((origin, boxes.to_vec()));
+            w.pending_region = Some(boxes.to_vec());
             let _ = self.conn.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, w.win, 0, 0, &rects);
             let _ = self.conn.flush();
         }
@@ -1172,9 +1200,9 @@ mod x11 {
                 w.input_visible = on;
                 if !on {
                     let _ = self.conn.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, w.win, 0, 0, &[]);
-                } else if let Some((o, b)) = w.pending_region.clone() {
+                } else if let Some(b) = w.pending_region.clone() {
                     let _ = w;
-                    self.set_region(id, o, &b);
+                    self.set_region(id, &b);
                 }
             }
             let _ = self.conn.flush();
@@ -1192,6 +1220,16 @@ mod x11 {
                 let _ = self.conn.configure_window(w.win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
                 let _ = self.conn.flush();
             }
+        }
+
+        pub fn destroy(&mut self, id: isize) {
+            let Some(pos) = self.windows.iter().position(|w| w.show_id == id || w.input_id == id) else {
+                return;
+            };
+            let w = self.windows.remove(pos);
+            let _ = self.conn.free_gc(w.gc);
+            let _ = self.conn.destroy_window(w.win);
+            let _ = self.conn.flush();
         }
 
         pub fn set_zone(&mut self, id: isize, edge: Edge, height: i32) {
@@ -1293,6 +1331,7 @@ mod x11 {
                 XEvent::ButtonPress(e) => {
                     if let Some((id, wx, wy)) = find_id(&self.windows, e.event) {
                         let (sx, sy) = (wx + e.event_x as i32, wy + e.event_y as i32);
+                        util::set_cursor(sx, sy);
                         match e.detail {
                             1 => push(Ev::Press(id, Button::Left, sx, sy)),
                             2 => push(Ev::Press(id, Button::Middle, sx, sy)),
@@ -1306,6 +1345,7 @@ mod x11 {
                 XEvent::ButtonRelease(e) => {
                     if let Some((id, wx, wy)) = find_id(&self.windows, e.event) {
                         let (sx, sy) = (wx + e.event_x as i32, wy + e.event_y as i32);
+                        util::set_cursor(sx, sy);
                         let btn = match e.detail {
                             1 => Button::Left,
                             2 => Button::Middle,
@@ -1425,10 +1465,10 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
 
 pub fn place(_h: isize, _x: i32, _y: i32, _w: i32, _h_px: i32) {}
 
-pub fn region(input: isize, origin: (i32, i32), boxes: &[(i32, i32, i32, i32, i32)]) {
+pub fn region(input: isize, _origin: (i32, i32), boxes: &[(i32, i32, i32, i32, i32)]) {
     BACKEND.with_borrow_mut(|b| match b.as_mut() {
-        Some(Backend::Wayland(wl)) => wl.set_region(input, origin, boxes),
-        Some(Backend::X11(x11)) => x11.set_region(input, origin, boxes),
+        Some(Backend::Wayland(wl)) => wl.set_region(input, boxes),
+        Some(Backend::X11(x11)) => x11.set_region(input, boxes),
         _ => {}
     });
 }
@@ -1454,8 +1494,16 @@ pub fn raise(h: isize) {
 pub fn below(_h: isize, _other: isize) {}
 
 pub fn destroy(h: isize) {
+    if CAPTURE.get() == Some(h) {
+        CAPTURE.set(None);
+    }
     TARGETS.with_borrow_mut(|t| {
         t.remove(&h);
+    });
+    BACKEND.with_borrow_mut(|b| match b.as_mut() {
+        Some(Backend::Wayland(wl)) => wl.destroy(h),
+        Some(Backend::X11(x11)) => x11.destroy(h),
+        _ => {}
     });
 }
 
@@ -1583,5 +1631,10 @@ mod tests {
         assert_eq!(evdev_to_char(30, false), Some('a'));
         assert_eq!(evdev_to_char(30, true), Some('A'));
         assert_eq!(evdev_to_char(2, true), Some('!'));
+    }
+
+    #[test]
+    fn region_rects_keeps_monitor_local_coords_and_skips_empty() {
+        assert_eq!(region_rects(&[(700, 340, 1220, 740, 16), (431, 1041, 565, 1092, 12), (10, 10, 5, 20, 0), (10, 20, 20, 19, 0)]), vec![(700, 340, 521, 401), (431, 1041, 135, 52)]);
     }
 }
