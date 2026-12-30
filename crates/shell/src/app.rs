@@ -29,6 +29,7 @@ use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
+use smooth_platform::Result;
 use smooth_platform::{audio, badges, keyboard, keys, media, net, notify, power, stats, taskbar, tray, util, vault, wins};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -36,8 +37,9 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime};
-use windows::core::Result;
+#[cfg(windows)]
 use windows::Win32::System::WinRT::*;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Milliseconds until the computer is measured again; `None` when nobody would see it. `looks`: how often it was since somebody could see it.
@@ -636,6 +638,7 @@ impl App {
     pub fn main_loop(&mut self) {
         while !self.quit {
             let next = self.settle();
+            #[cfg(windows)]
             // The compositor sends what was changed from inside `GetMessageW`. Waiting in any
             // other way, however similar, leaves its changes lying around until something else happens.
             unsafe {
@@ -659,6 +662,18 @@ impl App {
                     DispatchMessageW(&m);
                 }
             }
+            #[cfg(not(windows))]
+            {
+                let frame_ms = win::present_all(Instant::now());
+                let due = next.is_some_and(|t| t <= Instant::now());
+                if !due {
+                    let timer_ms = next.map_or(60_000, |t| t.saturating_duration_since(Instant::now()).as_millis().min(60_000) as u64 + 1);
+                    let ms = frame_ms.map_or(timer_ms, |f| f.min(timer_ms));
+                    win::pump(ms);
+                } else {
+                    win::pump(0);
+                }
+            }
             while let Some(e) = win::next() {
                 self.event(e);
             }
@@ -674,6 +689,8 @@ impl App {
             }
         }
         self.leave();
+        #[cfg(not(windows))]
+        win::cleanup_ipc();
     }
 
     /// Repaint what changed and find out when something happens next.
@@ -3445,6 +3462,7 @@ impl App {
         let own = st.own.iter().filter(|e| smooth_core::date::minutes(e.start) != 0).map(|e| (e.start, &e.title, "", &None));
         let due = events.chain(own).filter(|e| smooth_core::date::soon(e.0, before, last, st.now)).min_by_key(|e| e.0);
         let Some((title, link, when)) = due.map(|(start, title, place, link)| (title.clone(), link.clone(), [&st.clock(smooth_core::date::minutes(start)), place].join("  "))) else { return };
+        #[cfg(windows)]
         let _ = unsafe { windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK) };
         self.say_long(&title, when.trim_end(), To::Event(link));
     }
@@ -3460,6 +3478,7 @@ impl App {
         if self.st.cfg.home.ring {
             audio::ring(true);
         } else {
+            #[cfg(windows)]
             let _ = unsafe { windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK) };
         }
         let rest = if t.focus { self.st.cfg.home.break_minutes * 60 } else { 0 };
@@ -3746,12 +3765,19 @@ fn taken(covered: &[isize], screen: isize) -> bool {
 
 /// Start the interface and stay in it until the end.
 pub fn start(run: Run) -> Result<()> {
-    unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
+    #[cfg(windows)]
+    unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?
+    };
     // Animations need it for as long as the thread runs.
+    #[cfg(windows)]
     let _queue =
         unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
     // For dragging things onto the bar.
-    unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
+    #[cfg(windows)]
+    unsafe {
+        windows::Win32::System::Ole::OleInitialize(None)?
+    };
     App::new(run)?.main_loop();
     Ok(())
 }

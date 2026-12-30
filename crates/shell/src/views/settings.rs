@@ -13,7 +13,17 @@ use smooth_core::stash::Stash;
 use smooth_core::tasks::Aside;
 use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
+use std::borrow::Cow;
 use std::rc::Rc;
+
+#[cfg(windows)]
+fn os_text(s: &str) -> Cow<'_, str> {
+    Cow::Borrowed(s)
+}
+#[cfg(not(windows))]
+fn os_text(s: &str) -> Cow<'_, str> {
+    Cow::Owned(s.replace("Windows", "Linux"))
+}
 
 pub const W: f32 = 880.0;
 pub const H: f32 = 620.0;
@@ -101,7 +111,7 @@ fn fill(ui: &mut Ui, a: Rect, dry: bool, p: Page) -> f32 {
         return l.a.h;
     }
     for p in Page::ALL {
-        l.find = Some(Find { page: Some(p), section: "" });
+        l.find = Some(Find { page: Some(p), section: String::new() });
         rows(&mut l, p);
     }
     l.a.h
@@ -121,15 +131,15 @@ struct List<'u, 'a, 'p> {
 struct Find {
     /// Whose name goes above the next row; none once it stands there.
     page: Option<Page>,
-    section: &'static str,
+    section: String,
 }
 
 type Pick<'x> = (&'x str, bool, Change);
 
 impl List<'_, '_, '_> {
-    fn section(&mut self, s: &'static str) {
+    fn section(&mut self, s: &str) {
         if let Some(f) = &mut self.find {
-            f.section = s;
+            f.section = s.into();
             return;
         }
         self.a.cut_top(8.0);
@@ -142,7 +152,7 @@ impl List<'_, '_, '_> {
     fn wanted(&mut self, title: &str, sub: &str) -> bool {
         let Some(f) = &mut self.find else { return true };
         // Those who read about a setting in English find it in every language.
-        let texts = [title, sub, f.section].map(|t| [t, english(t).unwrap_or("")]).concat();
+        let texts = [title, sub, f.section.as_str()].map(|t| [t, english(t).unwrap_or("")]).concat();
         if !mentions(self.ui.st.draft(Field::Find), &texts) {
             return false;
         }
@@ -170,7 +180,7 @@ impl List<'_, '_, '_> {
             return None;
         }
         // Away from its page a row says where it belongs. There is a network island and a symbol for the network.
-        let sub = self.find.as_ref().filter(|_| sub.is_empty()).map_or(sub, |f| f.section);
+        let sub = self.find.as_ref().filter(|_| sub.is_empty()).map_or(sub, |f| f.section.as_str());
         let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 62.0 }).inset(0.0, 3.0);
         if self.dry {
             return None;
@@ -542,12 +552,12 @@ fn general(l: &mut List) {
     // The one in use already is no second one.
     let second = Some(cfg.general.second_calendar).filter(|of| *of != cfg.general.calendar).unwrap_or(Calendar::Off);
     l.select(tr("Second calendar"), tr("Such as lunar days, below those of the month"), calendar_name(second), widest, Menu::SecondCalendar);
-    l.section("Windows");
+    l.section(&os_text("Windows"));
     if !st.installed {
         l.button(tr("Install Smooth"), tr("Copies it to your programs and adds it to Start and to Installed apps"), tr("Install"), Act::Install);
     }
-    l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
-    l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
+    l.switch(&os_text(tr("Start with Windows")), "", st.autostart, Act::Autostart(!st.autostart));
+    l.toggle(tr("Replace the taskbar"), &os_text(tr("The Windows taskbar hides while this runs")), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
     l.toggle(tr("Step aside for games"), tr("Hides the bar in full-screen games. Win and Alt+Tab follow your shortcut settings"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
     stand_ins(l);
 }
@@ -555,10 +565,11 @@ fn general(l: &mut List) {
 /// The three programs of Windows another one can take the place of.
 fn stand_ins(l: &mut List) {
     l.section(tr("Programs"));
-    for (t, title) in [(Tool::TaskManager, tr("Task Manager")), (Tool::Files, tr("File manager")), (Tool::Settings, tr("Windows settings"))] {
+    let fallback = os_text(tr("The one that comes with Windows"));
+    for (t, title) in [(Tool::TaskManager, tr("Task Manager").into()), (Tool::Files, tr("File manager").into()), (Tool::Settings, os_text(tr("Windows settings")))] {
         match l.ui.st.cfg.tools.chosen(t) {
-            Some(p) => l.button(title, p, tr("Reset"), Act::Set(Rc::new(move |c| c.tools.slot(t).clear()))),
-            None => l.button(title, tr("The one that comes with Windows"), tr("Choose"), Act::ChooseTool(t)),
+            Some(p) => l.button(&title, p, tr("Reset"), Act::Set(Rc::new(move |c| c.tools.slot(t).clear()))),
+            None => l.button(&title, &fallback, tr("Choose"), Act::ChooseTool(t)),
         }
     }
 }
@@ -569,10 +580,11 @@ fn look(l: &mut List) {
     l.section(tr("Glass"));
     // What would change nothing is not there, and the reason is.
     let own = st.contrast.is_none();
+    let like_os = os_text(tr("Like Windows"));
     if !own {
-        l.note(tr("A contrast theme is switched on in Windows, so its colours are used here too."));
+        l.note(&os_text(tr("A contrast theme is switched on in Windows, so its colours are used here too.")));
     } else {
-        l.pick(tr("Theme"), "", picks!(cfg.look.theme, look.theme; tr("Dark") => Theme::Dark, tr("Light") => Theme::Light, tr("Like Windows") => Theme::Auto));
+        l.pick(tr("Theme"), "", picks!(cfg.look.theme, look.theme; tr("Dark") => Theme::Dark, tr("Light") => Theme::Light, like_os.as_ref() => Theme::Auto));
         if st.look.transparency {
             l.pick(
                 tr("Background"),
@@ -583,7 +595,7 @@ fn look(l: &mut List) {
                 l.note(tr("Power is being saved, so the glass is made from the wallpaper for now."));
             }
         } else {
-            l.note(tr("Transparency effects are switched off in Windows, so the glass is solid."));
+            l.note(&os_text(tr("Transparency effects are switched off in Windows, so the glass is solid.")));
         }
         if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
             let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
@@ -598,20 +610,20 @@ fn look(l: &mut List) {
     l.pick(
         tr("Save power"),
         tr("Calmer, with the wallpaper as glass"),
-        picks!(cfg.look.saving, look.saving; tr("Like Windows") => Saving::Windows, tr("Always") => Saving::Always, tr("Never") => Saving::Never),
+        picks!(cfg.look.saving, look.saving; like_os.as_ref() => Saving::Windows, tr("Always") => Saving::Always, tr("Never") => Saving::Never),
     );
     if own {
         accent(l);
         l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
     }
-    let font = Some(cfg.look.font.as_str()).filter(|f| !f.is_empty()).unwrap_or(tr("Like Windows"));
+    let font = Some(cfg.look.font.as_str()).filter(|f| !f.is_empty()).unwrap_or(like_os.as_ref());
     let wide = l.ui.p.measure(font, 13.0, 600).max(100.0);
     l.select(tr("Typeface"), "", font, wide, Menu::Fonts);
     l.section(tr("Motion"));
-    l.pick(tr("Animations"), "", picks!(cfg.look.animations, look.animations; tr("Like Windows") => Animations::Windows, tr("On") => Animations::On, tr("Off") => Animations::Off));
+    l.pick(tr("Animations"), "", picks!(cfg.look.animations, look.animations; like_os.as_ref() => Animations::Windows, tr("On") => Animations::On, tr("Off") => Animations::Off));
     if !st.moves() {
         if cfg.look.animations == Animations::Windows {
-            l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
+            l.note(&os_text(tr("Animation effects are switched off in Windows, so everything appears at once here too.")));
         }
         return;
     }
@@ -694,7 +706,8 @@ fn bar(l: &mut List) {
     l.section(tr("Layout"));
     let layout = |to: Layout| -> Change { Rc::new(move |c: &mut Config| c.bar.arrange(to)) };
     let now = cfg.bar.layout();
-    l.pick(tr("Islands"), "", &[(tr("Middle"), Layout::Middle), (tr("As in Windows"), Layout::Windows)].map(|(name, to)| (name, now == Some(to), layout(to))));
+    let as_in_os = os_text(tr("As in Windows"));
+    l.pick(tr("Islands"), "", &[(tr("Middle"), Layout::Middle), (as_in_os.as_ref(), Layout::Windows)].map(|(name, to)| (name, now == Some(to), layout(to))));
     l.pick(
         tr("Background behind the bar"),
         tr("One strip of glass from side to side"),
@@ -907,7 +920,7 @@ fn pill(l: &mut List) {
         l.toggle(tr("Lyrics"), tr("Title and artist of what plays go to lrclib.net"), cfg.pill.lyrics, |c| c.pill.lyrics ^= true);
     }
     if st.bright.is_some() {
-        l.toggle(tr("Brightness"), tr("The pill shows it instead of the Windows bubble"), cfg.pill.brightness, |c| c.pill.brightness ^= true);
+        l.toggle(tr("Brightness"), &os_text(tr("The pill shows it instead of the Windows bubble")), cfg.pill.brightness, |c| c.pill.brightness ^= true);
     }
     l.toggle(tr("Small changes"), tr("Caps Lock, Num Lock and another sound output show for a moment"), cfg.pill.changes, |c| c.pill.changes ^= true);
 }
@@ -956,7 +969,7 @@ fn apps(l: &mut List) {
     let apps: Vec<_> = st.left_out.iter().map(|(id, why)| (id, Some(*why))).chain(closed).collect();
     if !apps.is_empty() {
         l.section(tr("Always show"));
-        l.note(tr("Windows of these apps stay out of the bar and Alt+Tab, as in Windows. Switch on the ones you miss."));
+        l.note(&os_text(tr("Windows of these apps stay out of the bar and Alt+Tab, as in Windows. Switch on the ones you miss.")));
     }
     for (id, why) in apps {
         let (k, on) = (id.clone(), cfg.bar.always_show.contains(id));
@@ -1022,8 +1035,8 @@ fn quick(l: &mut List) {
 /// `places`: whether there is another one before and after it, if it is shown.
 fn tile(l: &mut List, t: Tile, places: Option<(bool, bool)>) {
     let name = super::quick::tile(t).1;
-    let detail = if t == Tile::DarkMode { tr("Of Windows and the apps") } else { "" };
-    let Some(r) = l.card(name, detail, 120.0) else { return };
+    let detail = if t == Tile::DarkMode { os_text(tr("Of Windows and the apps")) } else { "".into() };
+    let Some(r) = l.card(name, &detail, 120.0) else { return };
     l.ui.toggle(r, ROW_PAD, ROW_RADIUS, places.is_some(), name, Act::Set(Rc::new(move |c| c.quick.toggle(t))));
     let Some((before, after)) = places else { return };
     let mut a = rect(r.right() - ROW_PAD - 122.0, r.cy() - 16.0, 68.0, 32.0);
@@ -1046,7 +1059,7 @@ fn search(l: &mut List) {
         let fits = cfg.search.own.is_empty() || site(&cfg.search.own).is_some();
         l.field(tr("Address of the search"), if fits { tr("With %s where your words go") } else { tr("This is not an address with %s in it") }, Field::Engine, "https://example.com/?q=%s");
     }
-    l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
+    l.toggle(tr("Find files"), &os_text(tr("Uses the index Windows already keeps")), cfg.search.files, |c| c.search.files ^= true);
     if cfg.search.files {
         l.toggle("Everything", tr("While that program is running, it finds the files, on all disks"), cfg.search.everything, |c| c.search.everything ^= true);
     }
@@ -1062,8 +1075,9 @@ fn search(l: &mut List) {
     if cfg.general.win_key {
         buttons.push((tr("No button").into(), now == StartButton::Hidden, look(StartButton::Hidden)));
     }
-    l.choose(tr("Start button"), if now == StartButton::Hidden && cfg.general.win_key { tr("The Windows key still opens Start") } else { "" }, &buttons);
-    l.toggle(tr("Use the Start menu of Windows"), if cfg.general.search_key { tr("Win+S still opens this one") } else { "" }, cfg.search.windows_start, |c| c.search.windows_start ^= true);
+    let sub_start = os_text(tr("The Windows key still opens Start"));
+    l.choose(tr("Start button"), if now == StartButton::Hidden && cfg.general.win_key { &sub_start } else { "" }, &buttons);
+    l.toggle(&os_text(tr("Use the Start menu of Windows")), if cfg.general.search_key { tr("Win+S still opens this one") } else { "" }, cfg.search.windows_start, |c| c.search.windows_start ^= true);
     // Floating panels are at their buttons, and so is Start then.
     let places = [(tr("At the pill"), StartAt::Pill), (tr("In the middle"), StartAt::Middle), (tr("At its button"), StartAt::Button)];
     let places = &places[cfg.bar.floats() as usize..];
@@ -1073,7 +1087,7 @@ fn search(l: &mut List) {
     l.pick(tr("Size of Start"), "", picks!(cfg.search.start_size, search.start_size; tr("Small") => StartSize::Small, tr("Normal") => StartSize::Normal, tr("Large") => StartSize::Large));
     l.toggle(tr("Show pinned apps"), "", cfg.search.pinned, |c| c.search.pinned ^= true);
     if cfg.search.pinned {
-        l.button(tr("Pins of the Windows menu"), tr("Adds them to those here, once. What is in a folder comes as single apps"), tr("Take over"), Act::TakePins);
+        l.button(&os_text(tr("Pins of the Windows menu")), tr("Adds them to those here, once. What is in a folder comes as single apps"), tr("Take over"), Act::TakePins);
     }
     l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
     l.toggle(tr("Folders beside the power button"), tr("Documents, downloads and pictures"), cfg.search.places, |c| c.search.places ^= true);
@@ -1081,7 +1095,7 @@ fn search(l: &mut List) {
     if cfg.search.all_apps {
         l.pick(tr("Arrange all apps"), "", picks!(cfg.search.apps_as, search.apps_as; tr("Grid") => AppsAs::Grid, tr("List") => AppsAs::List));
         if cfg.search.apps_as == AppsAs::List {
-            l.toggle(tr("Folders of the Windows menu"), tr("Apps that Windows keeps together stay together"), cfg.search.folders, |c| c.search.folders ^= true);
+            l.toggle(&os_text(tr("Folders of the Windows menu")), &os_text(tr("Apps that Windows keeps together stay together")), cfg.search.folders, |c| c.search.folders ^= true);
         }
         for id in &cfg.search.hidden {
             let k = id.clone();
@@ -1142,10 +1156,10 @@ fn alerts(l: &mut List) {
         l.button(&st.app_name(id), tr("Ignore when it flashes"), tr("Remove"), Act::Set(Rc::new(move |c| c.alerts.no_flash.retain(|x| *x != k))));
     }
     if st.notes_denied {
-        l.button(tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"), tr("Open settings"), Act::Url("ms-settings:privacy-notifications".into()));
+        l.button(&os_text(tr("Windows is not sharing notifications")), &os_text(tr("Allow access in Windows settings")), tr("Open settings"), Act::Url("ms-settings:privacy-notifications".into()));
     }
     if cfg.alerts.in_pill {
-        l.toggle(tr("Hide the banners of Windows"), tr("Except for calls, alarms and reminders, which have buttons"), cfg.alerts.only_ours, |c| c.alerts.only_ours ^= true);
+        l.toggle(&os_text(tr("Hide the banners of Windows")), tr("Except for calls, alarms and reminders, which have buttons"), cfg.alerts.only_ours, |c| c.alerts.only_ours ^= true);
         l.toggle(tr("When a window or a tray icon flashes"), tr("Some messengers do nothing else when somebody writes"), cfg.alerts.flashing, |c| c.alerts.flashing ^= true);
     }
 }
@@ -1153,18 +1167,18 @@ fn alerts(l: &mut List) {
 fn keys(l: &mut List) {
     let st = l.ui.st;
     let cfg = &st.cfg;
-    l.section(tr("Taken over from Windows"));
-    l.toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+N, Win+B, Win+S, Win+X"), cfg.general.win_key, |c| c.general.win_key ^= true);
+    l.section(&os_text(tr("Taken over from Windows")));
+    l.toggle(&os_text(tr("Windows key")), tr("Start, Win+1–9, Win+A, Win+N, Win+B, Win+S, Win+X"), cfg.general.win_key, |c| c.general.win_key ^= true);
     l.toggle("Alt+Tab", tr("Live window switcher; type to filter, Del or Ctrl+W closes"), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
     if cfg.general.alt_tab {
         l.toggle(tr("Alt and the key above Tab"), tr("Goes through the windows of the app in front"), cfg.switcher.same_app, |c| c.switcher.same_app ^= true);
     }
-    l.toggle(tr("Volume keys"), tr("The pill shows the volume instead of the Windows bubble"), cfg.general.media_keys, |c| c.general.media_keys ^= true);
+    l.toggle(tr("Volume keys"), &os_text(tr("The pill shows the volume instead of the Windows bubble")), cfg.general.media_keys, |c| c.general.media_keys ^= true);
     l.toggle("Win+V", if cfg.feeds.clipboard { tr("What you copied, with pictures and a search") } else { tr("Needs “Remember what I copy”, under Privacy") }, cfg.general.clips_key, |c| {
         c.general.clips_key ^= true
     });
     if cfg.general.win_key {
-        l.toggle("Win+S", tr("Opens this search. Switched off, that of Windows"), cfg.general.search_key, |c| c.general.search_key ^= true);
+        l.toggle("Win+S", &os_text(tr("Opens this search. Switched off, that of Windows")), cfg.general.search_key, |c| c.general.search_key ^= true);
     }
     l.section(tr("All shortcuts"));
     for (k, t) in [
@@ -1188,7 +1202,7 @@ fn keys(l: &mut List) {
             l.ui.center(k, r, 12.5, 600, l.ui.c.dim);
         }
     }
-    l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
+    l.note(&os_text(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself.")));
 }
 
 /// How it went when a program was asked for its limits.

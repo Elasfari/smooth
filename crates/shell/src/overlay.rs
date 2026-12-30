@@ -9,6 +9,8 @@ use crate::win;
 use smooth_compose::painter::Shared;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
+#[cfg(not(windows))]
+use smooth_compose::visual::{ContainerVisual, DesktopWindowTarget, SpriteVisual, Vector2, Vector3};
 use smooth_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, Layer, Shape, Thumbs};
 use smooth_core::color::Color;
 use smooth_core::config::{Backing, Corner, Edge, Island, StartAt, SwitcherAt, TrayDrop};
@@ -18,13 +20,19 @@ use smooth_motion::Motion;
 use smooth_platform::taskbar::{strip_rect, Strip};
 use smooth_platform::util::Monitor;
 use smooth_platform::wins::Landing;
+#[cfg(not(windows))]
+use smooth_platform::Result;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows::core::*;
-use windows::Win32::Foundation::RECT;
+#[cfg(windows)]
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
+#[cfg(windows)]
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
+#[cfg(windows)]
 use windows::UI::Composition::*;
+#[cfg(windows)]
 use windows_numerics::{Vector2, Vector3};
 
 /// The three buttons of a window together, in pixels at 100 % scaling.
@@ -127,13 +135,21 @@ const REACH: f32 = 40.0;
 
 /// Tie what is drawn to the edge of the window that stays where it is when the window gets larger or smaller.
 fn pin(desk: &ContainerVisual, edge: Edge, m: &Monitor) -> Result<()> {
-    let (x, y) = match edge {
-        Edge::Bottom => (0.0, 1.0),
-        Edge::Right => (1.0, 0.0),
-        Edge::Top | Edge::Left => (0.0, 0.0),
-    };
-    desk.SetRelativeOffsetAdjustment(Vector3 { X: x, Y: y, Z: 0.0 })?;
-    desk.SetOffset(Vector3 { X: -x * m.w as f32, Y: -y * m.h as f32, Z: 0.0 })
+    #[cfg(windows)]
+    {
+        let (x, y) = match edge {
+            Edge::Bottom => (0.0, 1.0),
+            Edge::Right => (1.0, 0.0),
+            Edge::Top | Edge::Left => (0.0, 0.0),
+        };
+        desk.SetRelativeOffsetAdjustment(Vector3 { X: x, Y: y, Z: 0.0 })?;
+        desk.SetOffset(Vector3 { X: -x * m.w as f32, Y: -y * m.h as f32, Z: 0.0 })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (desk, edge, m);
+        Ok(())
+    }
 }
 
 /// How much of the bar a screen shows.
@@ -293,8 +309,16 @@ impl Overlay {
         let (scale, edge) = (m.scale * st.cfg.general.size / 100.0, st.cfg.bar.edge);
         let c = &gfx.compositor;
         // Not the topmost layer: live pictures of windows go above it.
+        #[cfg(windows)]
         let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(smooth_platform::util::hwnd(show), false)? };
+        #[cfg(not(windows))]
+        let target = {
+            let t = DesktopWindowTarget::new();
+            win::attach_target(show, t.clone());
+            t
+        };
         let root = c.CreateContainerVisual()?;
+        #[cfg(windows)]
         root.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
         target.SetRoot(&root)?;
         // Holds everything at its place on the screen, whatever the size of `show`.
@@ -411,10 +435,10 @@ impl Overlay {
         self.edge.seat(self.whole_screen(), rect((sx - self.m.x) as f32, (sy - self.m.y) as f32, 0.0, 0.0)).off as i32
     }
     /// The other way round: a point, and the rectangle it is in.
-    pub fn on_desktop(&self, at: (f32, f32), r: Rect) -> (i32, i32, RECT) {
+    pub fn on_desktop(&self, at: (f32, f32), r: Rect) -> (i32, i32, smooth_platform::IntRect) {
         let point = |x: f32, y: f32| (self.m.x + (x * self.scale).round() as i32, self.m.y + (y * self.scale).round() as i32);
         let ((x, y), (left, top), (right, bottom)) = (point(at.0, at.1), point(r.x, r.y), point(r.right(), r.bottom()));
-        (x, y, RECT { left, top, right, bottom })
+        (x, y, smooth_platform::IntRect { left, top, right, bottom })
     }
 
     /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
@@ -446,7 +470,7 @@ impl Overlay {
         if let Some((l, _)) = self.line.take() {
             self.bars.Children()?.Remove(&l.visual)?;
         }
-        done.and(self.touch.tint(Self::glow(st)))
+        done.and(crate::surface::map_compose(self.touch.tint(Self::glow(st))))
     }
 
     /// Keep maximised windows off the bar.
@@ -509,11 +533,12 @@ impl Overlay {
             let (all, off) = (self.whole_screen(), (layout::strip(st) + REACH - 2.0) * self.scale);
             let r = self.edge.place(all, Seat { at: self.edge.turn(all).0 / 2.0, off, ..Default::default() });
             self.feeler.SetOffset(Vector3 { X: r.x.round(), Y: r.y.round(), Z: 0.0 })?;
+            #[cfg(windows)]
             if let (Err(_), Ok(b)) = (self.feeler.Brush(), self.gfx.compositor.CreateHostBackdropBrush()) {
                 self.feeler.SetBrush(&b)?;
             }
         }
-        self.feeler.SetIsVisible(live)
+        crate::surface::map_compose(self.feeler.SetIsVisible(live))
     }
     /// One strip of glass with everything on it, or a piece for each island.
     fn unite(&mut self, st: &State, motion: Motion, held: Option<Island>) -> Result<()> {
@@ -558,7 +583,7 @@ impl Overlay {
             }
         }
         if !wanted || self.side == Side::Here {
-            return self.line.as_ref().map_or(Ok(()), |l| l.0.hide(time));
+            return self.line.as_ref().map_or(Ok(()), |l| crate::surface::map_compose(l.0.hide(time)));
         }
         // The island that would turn amber is away, so the line does.
         let color = if st.alerts(self.m.id) { st.pal.warn } else { st.pal.accent.alpha(0.8) };
@@ -574,7 +599,7 @@ impl Overlay {
         // Where the pill comes out.
         const SIZE: (f32, f32) = (120.0, 3.0);
         let place = Seat { at: layout::alone(st, self.ctx, SIZE.0), len: SIZE.0, off: SIZE.1, deep: SIZE.1 };
-        line.go(px(self.edge.place((self.ctx.w, self.ctx.h), place), self.scale), SIZE.1 * self.scale / 2.0, None, time)
+        crate::surface::map_compose(line.go(px(self.edge.place((self.ctx.w, self.ctx.h), place), self.scale), SIZE.1 * self.scale / 2.0, None, time))
     }
 
     /// Bring everything on this screen in line with the state.
@@ -691,7 +716,7 @@ impl Overlay {
                             return Ok(());
                         }
                         let from = if *i == Island::Pill { (foot(*r).0 * self.scale, foot(*r).1 * self.scale) } else { px(*r, self.scale).center_point() };
-                        s.glass.pop_in(from, motion.popover())
+                        crate::surface::map_compose(s.glass.pop_in(from, motion.popover()))
                     };
                     match make() {
                         Ok((s, c)) => {
@@ -708,10 +733,10 @@ impl Overlay {
             self.freshen();
         }
         for (i, s) in old {
-            note(s.glass.pop_out(motion.popover()));
+            note(crate::surface::map_compose(s.glass.pop_out(motion.popover())));
             let c = self.carriers.iter().position(|c| c.0 == i).map(|k| self.carriers.remove(k).1);
             if let (Island::Pill, Some(c)) = (i, &c) {
-                note(c.leave(self.away(st, s.rect, 0.0, 0.72), motion.sink(), Duration::ZERO, motion.popover(), None));
+                note(crate::surface::map_compose(c.leave(self.away(st, s.rect, 0.0, 0.72), motion.sink(), Duration::ZERO, motion.popover(), None)));
             }
             self.leaving.push((s, c));
         }
@@ -818,7 +843,7 @@ impl Overlay {
                     };
                     // Alt+Tab has waited already, and somebody is waiting for it.
                     let time = if p.what == What::Switcher { motion.popover().mul_f32(0.4) } else { motion.popover() };
-                    note(s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time));
+                    note(crate::surface::map_compose(s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)));
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
@@ -827,7 +852,7 @@ impl Overlay {
                         What::StartFolder(_) => s.fold(motion, folder_icon),
                         _ => match source(&s.what, &self.bar) {
                             Some(to) => s.fold(motion, Some(to)),
-                            None => s.glass.pop_out(motion.popover().mul_f32(0.8)),
+                            None => crate::surface::map_compose(s.glass.pop_out(motion.popover().mul_f32(0.8))),
                         },
                     });
                     self.leaving.push((s, None));
@@ -1351,7 +1376,7 @@ impl Overlay {
         }
         let v = self.held.as_ref().unwrap();
         v.at((at.0 - self.m.x) as f32, (at.1 - self.m.y) as f32)?;
-        v.lean(lean, motion.swing())
+        crate::surface::map_compose(v.lean(lean, motion.swing()))
     }
     /// The button is up. What was held goes into the program below, or is gone at once.
     pub fn let_go(&mut self, motion: Motion, gently: bool) {

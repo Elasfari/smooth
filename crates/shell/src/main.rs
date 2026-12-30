@@ -1,37 +1,47 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod acts;
 mod app;
 mod ask;
 mod clips;
+#[cfg_attr(not(windows), path = "linux/drop.rs")]
 mod drop;
+#[cfg_attr(not(windows), path = "linux/guard.rs")]
 mod guard;
 mod icons;
 mod input;
+#[cfg_attr(not(windows), path = "linux/install.rs")]
 mod install;
 mod jobs;
 mod layout;
 mod overlay;
+#[cfg_attr(not(windows), path = "linux/pick.rs")]
 mod pick;
 mod render;
 mod search;
 mod start;
 mod state;
 mod surface;
+#[cfg_attr(not(windows), path = "linux/take.rs")]
 mod take;
 mod ui;
+#[cfg_attr(not(windows), path = "linux/uia.rs")]
 mod uia;
+#[cfg_attr(not(windows), path = "linux/update.rs")]
 mod update;
 mod views;
 mod win;
 
 use smooth_platform::{taskbar, util};
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+#[cfg(windows)]
 use windows::Win32::UI::HiDpi::*;
 
 const HELP: &str = "smooth [option]
   (nothing)     start, or open the settings of the running copy
-  --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
+  --try         start beside the taskbar: nothing is hidden, no keys are taken
+  --key <name>  trigger a shortcut on Linux (start, search, quick, notes, clips, sound, switch, tray)
   --quit        end the running copy
   --restore     bring the Windows taskbar back
   --install     copy to your programs, with a shortcut
@@ -45,20 +55,29 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
+    #[cfg(windows)]
     if matches!(first, "--render" | "--help" | "-h" | "/?" | "--version") {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
-    let end = |r: windows::core::Result<()>| {
+    let end = |r: smooth_platform::Result<()>| {
         if let Err(e) = r {
             install::failed(&e);
             std::process::exit(1);
         }
     };
+    #[cfg(windows)]
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     smooth_core::i18n::set_language(util::system_look().language);
     match first {
         "" | "--try" => run(first == "--try"),
+        #[cfg(not(windows))]
+        "--key" => {
+            if !win::key_call(arg(1)) {
+                eprintln!("Smooth is not running (or unknown key '{}')", arg(1));
+                std::process::exit(1);
+            }
+        }
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");

@@ -377,6 +377,7 @@ mod tests {
         }
         assert!(!results(&st, "update").iter().any(|h| h.title == "Chat"));
     }
+    #[cfg(windows)]
     #[test]
     fn tools_of_windows_are_found_once() {
         let mut st = state();

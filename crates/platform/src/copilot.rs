@@ -12,7 +12,11 @@ use std::time::{Duration, SystemTime};
 
 /// The folder with a folder for each session.
 pub fn root() -> Option<PathBuf> {
-    let home = std::env::var_os("COPILOT_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".copilot")))?;
+    #[cfg(windows)]
+    let fallback = std::env::var_os("USERPROFILE");
+    #[cfg(not(windows))]
+    let fallback = std::env::var_os("HOME");
+    let home = std::env::var_os("COPILOT_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(fallback?).join(".copilot")))?;
     Some(home.join("session-state")).filter(|p| p.is_dir())
 }
 
