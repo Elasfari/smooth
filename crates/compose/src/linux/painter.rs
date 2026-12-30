@@ -186,10 +186,16 @@ impl Shared {
         for run in buf.layout_runs() {
             for g in run.glyphs {
                 if g.start <= byte_prev && byte_prev < g.end {
-                    return if g.level.is_rtl() { g.x } else { g.x + g.w };
+                    let k = text.get(g.start..g.end).map_or(1, |s| s.chars().count().max(1));
+                    let idx = text.get(g.start..byte_prev).map_or(0, |s| s.chars().count());
+                    let frac = (idx + 1) as f32 / k as f32;
+                    return if g.level.is_rtl() { g.x + g.w * (1.0 - frac) } else { g.x + g.w * frac };
                 }
-                if g.start < byte_at && g.end >= byte_at {
-                    return if g.level.is_rtl() { g.x } else { g.x + g.w };
+                if g.start < byte_at && byte_at <= g.end {
+                    let k = text.get(g.start..g.end).map_or(1, |s| s.chars().count().max(1));
+                    let idx = text.get(g.start..byte_at).map_or(0, |s| s.chars().count());
+                    let frac = idx as f32 / k as f32;
+                    return if g.level.is_rtl() { g.x + g.w * (1.0 - frac) } else { g.x + g.w * frac };
                 }
             }
         }
@@ -227,18 +233,45 @@ impl Shared {
         if text.is_empty() {
             return 0;
         }
-        let line_h = (size * 1.28).max(1.0);
+        let chars = text.chars().count();
         let (buf, w) = self.line_runs(text, size, weight, rtl);
         if rtl && (x <= 0.0 || x >= w) {
-            return if x <= 0.0 { text.chars().count() } else { 0 };
+            return if x <= 0.0 { chars } else { 0 };
         }
-        if x <= 0.0 {
-            return 0;
+        if !rtl && (x <= 0.0 || x >= w) {
+            return if x <= 0.0 { 0 } else { chars };
         }
-        if let Some(cur) = buf.hit(x, line_h * 0.5) {
-            return text.get(..cur.index).map_or(0, |s| s.chars().count());
+        let mut best: Option<(f32, usize)> = None;
+        for run in buf.layout_runs() {
+            for g in run.glyphs {
+                let left = g.x;
+                let right = g.x + g.w;
+                let dist = if x < left {
+                    left - x
+                } else if x > right {
+                    x - right
+                } else {
+                    0.0
+                };
+                let base = text.get(..g.start).map_or(0, |s| s.chars().count());
+                let k = text.get(g.start..g.end).map_or(1, |s| s.chars().count().max(1));
+                let t = if g.w > 0.0 {
+                    if g.level.is_rtl() {
+                        (right - x) / g.w
+                    } else {
+                        (x - left) / g.w
+                    }
+                } else {
+                    0.0
+                }
+                .clamp(0.0, 1.0);
+                let pos = (base + (t * k as f32).round() as usize).min(chars);
+                if best.is_none_or(|(bd, _)| dist < bd) {
+                    best = Some((dist, pos));
+                }
+            }
         }
-        text.chars().count()
+        best.map_or(0, |(_, pos)| pos)
     }
 }
 

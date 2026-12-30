@@ -706,7 +706,7 @@ fn kept(pages: &Mutex<Vec<Page>>, url: &str, get: impl FnOnce() -> String) -> St
 }
 type Dated = (std::time::SystemTime, PathBuf);
 fn orca_file() -> Option<Dated> {
-    let f = PathBuf::from(std::env::var_os("APPDATA")?).join(r"orca\orca-usage-readings.json");
+    let f = PathBuf::from(std::env::var_os("APPDATA")?).join("orca").join("orca-usage-readings.json");
     Some((f.metadata().ok()?.modified().ok()?, f))
 }
 /// It keeps many readings, so they are only gone through again when there are new ones.
@@ -735,7 +735,7 @@ fn claude_app_file_in(local: Option<&Path>, roaming: Option<&Path>) -> Option<Da
             .flatten()
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().to_ascii_lowercase().starts_with("claude_"))
-            .map(|e| e.path().join(r"LocalCache\Roaming\Claude"))
+            .map(|e| e.path().join("LocalCache").join("Roaming").join("Claude"))
     });
     let files = editions.chain(msix).chain(roaming.map(|d| d.join("Claude"))).map(|d| d.join(NAME));
     files.filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f))).max_by_key(|f| f.0)

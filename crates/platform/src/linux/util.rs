@@ -369,7 +369,8 @@ pub fn sha256(b: &[u8]) -> String {
 }
 
 pub fn file_stem(path: &str) -> String {
-    Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or(path).to_string()
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or(name).to_string()
 }
 
 pub fn idle_seconds() -> u32 {
