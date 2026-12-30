@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
-use tiny_skia::{FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Point, SpreadMode, Stroke, Transform};
+use tiny_skia::{FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, PathBuilder, Pattern, Pixmap, PixmapMut, PixmapPaint, Point, SpreadMode, Stroke, Transform};
 
 fn turned(glyph: char) -> char {
     match glyph {
@@ -288,17 +288,17 @@ impl Bitmap {
         Rc::new(Bitmap { w, h, bgra, rgba: RefCell::new(None) })
     }
 
-    fn pixmap(&self) -> Option<Pixmap> {
+    fn ensure_pixmap(&self) -> bool {
         if self.w == 0 || self.h == 0 {
-            return None;
+            return false;
         }
         let mut slot = self.rgba.borrow_mut();
         if slot.is_none() {
-            let mut pm = Pixmap::new(self.w, self.h)?;
+            let Some(mut pm) = Pixmap::new(self.w, self.h) else { return false };
             bgra_to_rgba(&self.bgra, pm.data_mut());
             *slot = Some(pm);
         }
-        slot.clone()
+        slot.is_some()
     }
 }
 
@@ -706,36 +706,28 @@ impl<'a> Painter<'a> {
     }
 
     pub fn image(&self, b: &Bitmap, a: Rect, radius: f32, opacity: f32) {
-        if !self.sees(a) || opacity <= 0.0 || a.w <= 0.0 || a.h <= 0.0 {
+        if !self.sees(a) || opacity <= 0.0 || a.w <= 0.0 || a.h <= 0.0 || !b.ensure_pixmap() {
             return;
         }
-        let Some(img) = b.pixmap() else { return };
+        let slot = b.rgba.borrow();
+        let Some(img) = slot.as_ref() else { return };
         let a = self.at(a);
+        let Some(path) = rounded_rect_path(a.x, a.y, a.w, a.h, radius) else { return };
         let k = (a.w / b.w as f32).max(a.h / b.h as f32);
         let (dw, dh) = (b.w as f32 * k, b.h as f32 * k);
         let ox = a.cx() - dw * 0.5;
         let oy = a.cy() - dh * 0.5;
-
-        let mut pm = self.pm.borrow_mut();
-        let mut tmp_mask = Mask::new(pm.width(), pm.height());
-        if let (Some(ref mut m), Some(path)) = (&mut tmp_mask, rounded_rect_path(a.x, a.y, a.w, a.h, radius)) {
-            m.fill_path(&path, FillRule::Winding, true, self.base);
-            if let Some(outer) = &self.cur_mask {
-                for (dst, &src) in m.data_mut().iter_mut().zip(outer.data()) {
-                    *dst = ((*dst as u16 * src as u16 + 127) / 255) as u8;
-                }
-            }
-        }
-        let pp = PixmapPaint { opacity: opacity.clamp(0.0, 1.0), quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
-        let xf = self.base.pre_translate(ox, oy).pre_scale(k, k);
-        pm.draw_pixmap(0, 0, img.as_ref(), &pp, xf, tmp_mask.as_ref().or(self.cur_mask.as_ref()));
+        let pat_xf = Transform::from_translate(ox, oy).pre_scale(k, k);
+        let paint = Paint { anti_alias: true, shader: Pattern::new(img.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, opacity.clamp(0.0, 1.0), pat_xf), ..Default::default() };
+        self.pm.borrow_mut().fill_path(&path, &paint, FillRule::Winding, self.base, self.cur_mask.as_ref());
     }
 
     pub fn image_fit(&self, b: &Bitmap, a: Rect, opacity: f32) {
-        if !self.sees(a) || opacity <= 0.0 || a.w <= 0.0 || a.h <= 0.0 {
+        if !self.sees(a) || opacity <= 0.0 || a.w <= 0.0 || a.h <= 0.0 || !b.ensure_pixmap() {
             return;
         }
-        let Some(img) = b.pixmap() else { return };
+        let slot = b.rgba.borrow();
+        let Some(img) = slot.as_ref() else { return };
         let a = self.at(a);
         let k = (a.w / b.w as f32).min(a.h / b.h as f32);
         let fitted = a.center(b.w as f32 * k, b.h as f32 * k);
@@ -918,5 +910,25 @@ mod tests {
         pm.save_png(&png_path).unwrap();
         let bytes = std::fs::read(&png_path).unwrap();
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn painter_image_clips_to_rounded_rect_and_outer_clip() {
+        let gfx = Gfx::new().unwrap();
+        let bmp = Bitmap::new(8, 8, [0u8, 0, 255, 255].repeat(64));
+        let bgra = gfx
+            .offscreen(64, 64, 1.0, |p| {
+                p.clip(rect(0.0, 0.0, 25.0, 64.0));
+                p.image(&bmp, rect(10.0, 10.0, 30.0, 30.0), 8.0, 1.0);
+                p.unclip();
+            })
+            .unwrap();
+        let px = |x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 64 + x) * 4;
+            [bgra[i], bgra[i + 1], bgra[i + 2], bgra[i + 3]]
+        };
+        assert_eq!(px(20, 25), [0, 0, 255, 255]);
+        assert_eq!(px(30, 25)[3], 0);
+        assert_eq!(px(10, 10)[3], 0);
     }
 }

@@ -664,10 +664,11 @@ impl App {
             }
             #[cfg(not(windows))]
             {
-                let animating = win::present_all(Instant::now());
+                let frame_ms = win::present_all(Instant::now());
                 let due = next.is_some_and(|t| t <= Instant::now());
                 if !due {
-                    let ms = if animating { 8 } else { next.map_or(60_000, |t| t.saturating_duration_since(Instant::now()).as_millis().min(60_000) as u64 + 1) };
+                    let timer_ms = next.map_or(60_000, |t| t.saturating_duration_since(Instant::now()).as_millis().min(60_000) as u64 + 1);
+                    let ms = frame_ms.map_or(timer_ms, |f| f.min(timer_ms));
                     win::pump(ms);
                 } else {
                     win::pump(0);

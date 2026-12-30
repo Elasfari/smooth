@@ -6,7 +6,10 @@ use smooth_shapes::color::Color;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use tiny_skia::{Color as SkiaColor, FillRule, GradientStop, IntSize, LinearGradient, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Point, RadialGradient, SpreadMode, Stroke, Transform};
+use tiny_skia::{
+    Color as SkiaColor, FillRule, FilterQuality, GradientStop, IntSize, LinearGradient, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Point, RadialGradient, SpreadMode, Stroke,
+    Transform,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vector2 {
@@ -245,7 +248,7 @@ impl GlassState {
     }
 
     pub fn running(&self, now: Instant) -> bool {
-        self.px.running(now) || self.py.running(now) || self.w.running(now) || self.h.running(now) || self.r.running(now)
+        self.dirty || self.px.running(now) || self.py.running(now) || self.w.running(now) || self.h.running(now) || self.r.running(now)
     }
 }
 
@@ -332,23 +335,42 @@ impl Node {
         if !self.visible {
             return false;
         }
+        if self.opacity.running(now) {
+            return true;
+        }
+        // A settled zero-opacity node is invisible and skips rendering itself and its subtree.
+        if self.opacity.value(now) <= 0.001 {
+            return false;
+        }
         if self.offset_x.running(now)
             || self.offset_y.running(now)
             || self.size_x.running(now)
             || self.size_y.running(now)
             || self.scale_x.running(now)
             || self.scale_y.running(now)
-            || self.opacity.running(now)
             || self.rot_deg.running(now)
         {
             return true;
         }
         if let Some(g) = &self.glass {
-            let r = match g {
-                GlassRole::Body(s) | GlassRole::Pinned(s, _, _) | GlassRole::Backdrop { state: s, .. } => s.borrow().running(now),
+            let gs = match g {
+                GlassRole::Body(s) | GlassRole::Pinned(s, _, _) | GlassRole::Backdrop { state: s, .. } => s.borrow(),
             };
-            if r {
+            if gs.running(now) {
                 return true;
+            }
+            if matches!(g, GlassRole::Body(_)) {
+                let (_, _, gw, gh, _) = gs.rect(now);
+                if gw <= 0.5 || gh <= 0.5 {
+                    return false;
+                }
+            }
+        }
+        if let Some(b) = &self.brush {
+            if let Brush::Surface(_, _, ox) = &*b.borrow() {
+                if ox.running(now) {
+                    return true;
+                }
             }
         }
         if let Some((l, _, _, _)) = &self.lens {
@@ -663,10 +685,47 @@ impl Compositor {
     }
 }
 
+#[derive(Default)]
+struct MaskPool {
+    size: (u32, u32),
+    free: Vec<Mask>,
+}
+
+impl MaskPool {
+    fn acquire(&mut self, size: IntSize, path: &Path, transform: Transform) -> Option<(Mask, (u32, u32, u32, u32))> {
+        let (w, h) = (size.width(), size.height());
+        if self.size != (w, h) {
+            self.free.clear();
+            self.size = (w, h);
+        }
+        let mut mask = match self.free.pop() {
+            Some(m) => m,
+            None => Mask::new(w, h)?,
+        };
+        let clear_rect = transformed_bounds(path.bounds(), transform, w, h);
+        mask.fill_path(path, FillRule::Winding, true, transform);
+        Some((mask, clear_rect))
+    }
+
+    fn release(&mut self, mut mask: Mask, (x0, y0, x1, y1): (u32, u32, u32, u32)) {
+        let w = mask.width() as usize;
+        if x1 > x0 && y1 > y0 {
+            let data = mask.data_mut();
+            let (sx, ex) = (x0 as usize, x1 as usize);
+            for y in y0 as usize..y1 as usize {
+                let row = y * w;
+                data[row + sx..row + ex].fill(0);
+            }
+        }
+        self.free.push(mask);
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct DesktopWindowTarget {
     root: Rc<RefCell<Option<ContainerVisual>>>,
     needs_clear: Cell<bool>,
+    masks: Rc<RefCell<MaskPool>>,
 }
 
 impl DesktopWindowTarget {
@@ -686,11 +745,13 @@ impl DesktopWindowTarget {
 
     /// Composite the visual tree into premultiplied RGBA `dst`. Returns `true` if animations remain active.
     pub fn render(&self, now: Instant, dst: &mut Pixmap) -> bool {
-        dst.fill(SkiaColor::TRANSPARENT);
+        dst.data_mut().fill(0);
         self.needs_clear.set(false);
         let root_opt = self.root.borrow().clone();
         if let Some(root) = root_opt {
-            render_node(&root.0, now, dst, Transform::identity(), 1.0, None);
+            let mut pool = self.masks.borrow_mut();
+            render_node(&root.0, now, dst, &mut pool, Transform::identity(), 1.0, None);
+            drop(pool);
             root.0.borrow().running(now)
         } else {
             false
@@ -727,16 +788,51 @@ pub fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path>
     pb.finish()
 }
 
-fn make_rounded_mask(size: IntSize, path: &Path, transform: Transform) -> Option<Mask> {
-    let mut mask = Mask::new(size.width(), size.height())?;
-    mask.fill_path(path, FillRule::Winding, true, transform);
-    Some(mask)
+fn transformed_bounds(r: tiny_skia::Rect, xf: Transform, w: u32, h: u32) -> (u32, u32, u32, u32) {
+    let mut pts = [Point::from_xy(r.left(), r.top()), Point::from_xy(r.right(), r.top()), Point::from_xy(r.left(), r.bottom()), Point::from_xy(r.right(), r.bottom())];
+    xf.map_points(&mut pts);
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for p in pts {
+        if !p.x.is_finite() || !p.y.is_finite() {
+            return (0, 0, w, h);
+        }
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+        max_x = max_x.max(p.x);
+        max_y = max_y.max(p.y);
+    }
+    let x0 = (min_x.floor() as i32 - 2).clamp(0, w as i32) as u32;
+    let y0 = (min_y.floor() as i32 - 2).clamp(0, h as i32) as u32;
+    let x1 = (max_x.ceil() as i32 + 2).clamp(0, w as i32) as u32;
+    let y1 = (max_y.ceil() as i32 + 2).clamp(0, h as i32) as u32;
+    (x0, y0, x1, y1)
 }
 
-fn render_node(node_rc: &Rc<RefCell<Node>>, now: Instant, dst: &mut Pixmap, parent_xf: Transform, parent_alpha: f32, clip_mask: Option<&Mask>) {
+fn clear_dirty(node_rc: &Rc<RefCell<Node>>) {
+    let children = {
+        let mut n = node_rc.borrow_mut();
+        n.dirty = false;
+        if let Some(g) = &n.glass {
+            match g {
+                GlassRole::Body(s) | GlassRole::Pinned(s, _, _) | GlassRole::Backdrop { state: s, .. } => s.borrow_mut().dirty = false,
+            }
+        }
+        n.children.clone()
+    };
+    for child in &children {
+        clear_dirty(&child.0);
+    }
+}
+
+fn render_node(node_rc: &Rc<RefCell<Node>>, now: Instant, dst: &mut Pixmap, pool: &mut MaskPool, parent_xf: Transform, parent_alpha: f32, clip_mask: Option<&Mask>) {
     let (visible, opacity, ox, oy, sx, sy, rot, center, center_glass, size_w, size_h, clip_inset, clip_rounded, brush, glass, lens, frame, wave, children) = {
         let mut n = node_rc.borrow_mut();
         n.dirty = false;
+        if let Some(g) = &n.glass {
+            match g {
+                GlassRole::Body(s) | GlassRole::Pinned(s, _, _) | GlassRole::Backdrop { state: s, .. } => s.borrow_mut().dirty = false,
+            }
+        }
         (
             n.visible,
             n.opacity.value(now).clamp(0.0, 1.0),
@@ -761,6 +857,7 @@ fn render_node(node_rc: &Rc<RefCell<Node>>, now: Instant, dst: &mut Pixmap, pare
     };
 
     if !visible || opacity <= 0.001 {
+        clear_dirty(node_rc);
         return;
     }
     let alpha = parent_alpha * opacity;
@@ -808,27 +905,28 @@ fn render_node(node_rc: &Rc<RefCell<Node>>, now: Instant, dst: &mut Pixmap, pare
     }
 
     // Build optional local clip mask
-    let mut owned_mask: Option<Mask> = None;
+    let mut owned_mask: Option<(Mask, (u32, u32, u32, u32))> = None;
     let dst_size = IntSize::from_wh(dst.width(), dst.height()).unwrap();
     if let Some(GlassRole::Body(gs)) = &glass {
         let (gx, gy, gw, gh, gr) = gs.borrow().rect(now);
         if gw <= 0.5 || gh <= 0.5 {
+            clear_dirty(node_rc);
             return;
         }
         if let Some(path) = rounded_rect_path(gx, gy, gw, gh, gr) {
-            owned_mask = make_rounded_mask(dst_size, &path, xf);
+            owned_mask = pool.acquire(dst_size, &path, xf);
         }
     } else if clip_inset && size_w > 0.0 && size_h > 0.0 {
         if let Some(r) = tiny_skia::Rect::from_xywh(0.0, 0.0, size_w, size_h) {
             let path = PathBuilder::from_rect(r);
-            owned_mask = make_rounded_mask(dst_size, &path, xf);
+            owned_mask = pool.acquire(dst_size, &path, xf);
         }
     } else if let Some((rw, rh, rr)) = clip_rounded {
         if let Some(path) = rounded_rect_path(0.0, 0.0, rw, rh, rr) {
-            owned_mask = make_rounded_mask(dst_size, &path, xf);
+            owned_mask = pool.acquire(dst_size, &path, xf);
         }
     }
-    let active_mask = owned_mask.as_ref().or(clip_mask);
+    let active_mask = owned_mask.as_ref().map(|(m, _)| m).or(clip_mask);
 
     // 1. Render Glass Backdrop (shadow + backdrop + tint + rim)
     if let Some(GlassRole::Backdrop { state, wallpaper, solid, tint, rim, edge, shadow_reach, shadow_strength, shadow_drop }) = &glass {
@@ -860,12 +958,10 @@ fn render_node(node_rc: &Rc<RefCell<Node>>, now: Instant, dst: &mut Pixmap, pare
                             let sx = dst.width() as f32 / pm.width().max(1) as f32;
                             let sy = dst.height() as f32 / pm.height().max(1) as f32;
                             let k = sx.max(sy);
-                            let wp = PixmapPaint { opacity: alpha, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
-                            let wxf = xf.pre_scale(k, k);
-                            if let Some(glass_mask) = make_rounded_mask(dst_size, &path, xf) {
-                                dst.draw_pixmap(0, 0, pm.as_ref(), &wp, wxf, Some(&glass_mask));
-                                painted_wall = true;
-                            }
+                            let wall_paint =
+                                Paint { anti_alias: true, shader: Pattern::new(pm.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, alpha, Transform::from_scale(k, k)), ..Default::default() };
+                            dst.fill_path(&path, &wall_paint, FillRule::Winding, xf, clip_mask);
+                            painted_wall = true;
                         }
                     }
                 }
@@ -1006,6 +1102,101 @@ fn render_node(node_rc: &Rc<RefCell<Node>>, now: Instant, dst: &mut Pixmap, pare
 
     // 5. Render Children
     for child in &children {
-        render_node(&child.0, now, dst, xf, alpha, active_mask);
+        render_node(&child.0, now, dst, pool, xf, alpha, active_mask);
+    }
+    if let Some((mask, bounds)) = owned_mask {
+        pool.release(mask, bounds);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skipped_zero_opacity_subtree_clears_child_dirty_and_stops_animating() {
+        let comp = Compositor;
+        let target = DesktopWindowTarget::new();
+        let root = comp.CreateContainerVisual().unwrap();
+        let hidden = comp.CreateContainerVisual().unwrap();
+        hidden.SetOpacity(0.0).unwrap();
+        let child = comp.CreateSpriteVisual().unwrap();
+        child.SetSize(Vector2 { X: 20.0, Y: 20.0 }).unwrap();
+        child.SetBrush(&comp.CreateColorBrushWithColor(Color::WHITE).unwrap()).unwrap();
+        hidden.Children().unwrap().InsertAtTop(&child).unwrap();
+        root.Children().unwrap().InsertAtTop(&hidden).unwrap();
+        target.SetRoot(&root).unwrap();
+
+        let mut pm = Pixmap::new(64, 64).unwrap();
+        let now = Instant::now();
+        assert!(!target.render(now, &mut pm));
+        assert!(!target.needs_render(now));
+        assert!(!child.0.borrow().dirty);
+    }
+
+    #[test]
+    fn pooled_masks_reuse_without_leaking_pixels_between_rects() {
+        let comp = Compositor;
+        let target = DesktopWindowTarget::new();
+        let root = comp.CreateContainerVisual().unwrap();
+        let box_node = comp.CreateSpriteVisual().unwrap();
+        box_node.SetOffset(Vector3 { X: 10.0, Y: 10.0, Z: 0.0 }).unwrap();
+        box_node.SetSize(Vector2 { X: 20.0, Y: 20.0 }).unwrap();
+        box_node.SetClip(&comp.CreateInsetClip().unwrap()).unwrap();
+        box_node.SetBrush(&comp.CreateColorBrushWithColor(Color::WHITE).unwrap()).unwrap();
+        root.Children().unwrap().InsertAtTop(&box_node).unwrap();
+        target.SetRoot(&root).unwrap();
+
+        let mut pm = Pixmap::new(100, 100).unwrap();
+        let now = Instant::now();
+        assert!(!target.render(now, &mut pm));
+        assert_eq!(pm.pixel(15, 15).unwrap().alpha(), 255);
+        assert_eq!(target.masks.borrow().free.len(), 1);
+
+        box_node.SetOffset(Vector3 { X: 50.0, Y: 50.0, Z: 0.0 }).unwrap();
+        assert!(!target.render(now, &mut pm));
+        assert_eq!(pm.pixel(15, 15).unwrap().alpha(), 0);
+        assert_eq!(pm.pixel(60, 60).unwrap().alpha(), 255);
+        assert_eq!(target.masks.borrow().free.len(), 1);
+    }
+
+    #[test]
+    fn wallpaper_backdrop_clips_to_island_rect_without_leaking_outside() {
+        use super::super::gfx::Gfx;
+        use super::super::glass::{Backdrop, Glass, GlassStyle, Shape};
+        use smooth_shapes::color::{rgb, Palette};
+        use smooth_shapes::rect;
+
+        let gfx = Gfx::new().unwrap();
+        let mut wall_pm = Pixmap::new(8, 8).unwrap();
+        wall_pm.fill(SkiaColor::from_rgba8(255, 0, 0, 255));
+        let brush = SurfaceBrush(Rc::new(RefCell::new(Brush::Surface(Rc::new(RefCell::new(Some(wall_pm))), false, Track::Const(0.0)))));
+
+        let mut pal = Palette::new(true, rgb(0x60A5FA), 1.0);
+        let clear = Color::BLACK.alpha(0.0);
+        pal.solid = clear;
+        pal.tint = (clear, clear);
+        pal.rim = (clear, clear);
+
+        let glass = Glass::new(&gfx, (100.0, 100.0)).unwrap();
+        let style = GlassStyle::new(&gfx, Backdrop::Wallpaper(brush), 1.0, (0.0, 1.0), (0.0, 1.0)).unwrap();
+        glass.style(&style, &pal).unwrap();
+        glass.move_to(Shape { rect: rect(20.0, 20.0, 30.0, 20.0), radius: 6.0 }, None).unwrap();
+        glass.show().unwrap();
+
+        let target = DesktopWindowTarget::new();
+        let root = gfx.compositor.CreateContainerVisual().unwrap();
+        root.Children().unwrap().InsertAtTop(&glass.root).unwrap();
+        target.SetRoot(&root).unwrap();
+
+        let mut pm = Pixmap::new(100, 100).unwrap();
+        target.render(Instant::now(), &mut pm);
+
+        let inside = pm.pixel(35, 30).unwrap();
+        assert!(inside.red() > 200 && inside.alpha() == 255, "expected opaque red inside island, got {inside:?}");
+        let outside = pm.pixel(5, 5).unwrap();
+        assert_eq!((outside.red(), outside.green(), outside.blue(), outside.alpha()), (0, 0, 0, 0));
+        let corner = pm.pixel(20, 20).unwrap();
+        assert!(corner.alpha() < 255, "expected rounded corner clip at (20, 20), got {corner:?}");
     }
 }

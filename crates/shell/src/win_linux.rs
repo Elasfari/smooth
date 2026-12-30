@@ -141,11 +141,14 @@ pub enum Call {
 pub const WAKE: u32 = 1;
 pub const STRIP: u32 = 2;
 
+const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
 thread_local! {
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
     static TARGETS: RefCell<HashMap<isize, DesktopWindowTarget>> = RefCell::new(HashMap::new());
     static CAPTURE: Cell<Option<isize>> = const { Cell::new(None) };
     static BACKEND: RefCell<Option<Backend>> = const { RefCell::new(None) };
+    static LAST_PRESENT: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 static WAKE_PIPE: OnceLock<[i32; 2]> = OnceLock::new();
@@ -164,6 +167,59 @@ fn region_rects(boxes: &[(i32, i32, i32, i32, i32)]) -> Vec<(i32, i32, i32, i32)
             (w > 0 && h > 0).then_some((l, t, w, h))
         })
         .collect()
+}
+
+// Merge changed rows separated by <= 16 rows so each island/panel uploads in one tight request.
+fn dirty_rects(prev: &[u8], cur: &[u8], pw: u32, ph: u32) -> Vec<(u32, u32, u32, u32)> {
+    if pw == 0 || ph == 0 {
+        return Vec::new();
+    }
+    let stride = (pw * 4) as usize;
+    if cur.len() < stride * ph as usize {
+        return Vec::new();
+    }
+    if prev.len() != cur.len() {
+        return vec![(0, 0, pw, ph)];
+    }
+    let mut bands: Vec<(u32, u32)> = Vec::new();
+    for y in 0..ph {
+        let s = y as usize * stride;
+        if prev[s..s + stride] != cur[s..s + stride] {
+            if let Some(last) = bands.last_mut() {
+                if y <= last.1 + 16 {
+                    last.1 = y + 1;
+                    continue;
+                }
+            }
+            bands.push((y, y + 1));
+        }
+    }
+    let mut rects = Vec::with_capacity(bands.len());
+    for (y0, y1) in bands {
+        let (mut min_x, mut max_x) = (pw, 0u32);
+        for y in y0..y1 {
+            let s = y as usize * stride;
+            let pr = &prev[s..s + stride];
+            let cr = &cur[s..s + stride];
+            if pr == cr {
+                continue;
+            }
+            let mut lx = 0u32;
+            while lx < min_x && pr[lx as usize * 4..lx as usize * 4 + 4] == cr[lx as usize * 4..lx as usize * 4 + 4] {
+                lx += 1;
+            }
+            min_x = min_x.min(lx);
+            let mut rx = pw;
+            while rx > max_x && pr[(rx - 1) as usize * 4..rx as usize * 4] == cr[(rx - 1) as usize * 4..rx as usize * 4] {
+                rx -= 1;
+            }
+            max_x = max_x.max(rx);
+        }
+        if max_x > min_x {
+            rects.push((min_x, y0, max_x - min_x, y1 - y0));
+        }
+    }
+    rects
 }
 
 fn wake_fds() -> [i32; 2] {
@@ -499,6 +555,7 @@ mod wl {
         pub xdg_surf: Option<xdg_surface::XdgSurface>,
         pub xdg_top: Option<xdg_toplevel::XdgToplevel>,
         pub pixmap: Option<Pixmap>,
+        pub prev_rgba: Vec<u8>,
         pub bufs: Vec<ShmBuf>,
         pub bgra_scratch: Vec<u8>,
         pub pending_region: Option<PendingRegion>,
@@ -864,6 +921,7 @@ mod wl {
                 xdg_surf,
                 xdg_top,
                 pixmap: None,
+                prev_rgba: Vec::new(),
                 bufs: Vec::new(),
                 bgra_scratch: Vec::new(),
                 pending_region: None,
@@ -966,17 +1024,24 @@ mod wl {
             }
         }
 
+        pub fn any_needs_render(&self, now: Instant, targets: &HashMap<isize, DesktopWindowTarget>) -> bool {
+            self.st.windows.iter().any(|w| if !w.show_visible { !w.clear_sent } else { targets.get(&w.show_id).is_some_and(|t| t.needs_render(now)) })
+        }
+
         pub fn present(&mut self, now: Instant, targets: &HashMap<isize, DesktopWindowTarget>) -> bool {
             let mut animating = false;
             let qh = &self.qh;
             let shm = &self.st.shm;
+            let mut flushed = false;
             for w in &mut self.st.windows {
                 let Some(t) = targets.get(&w.show_id) else { continue };
                 if !w.show_visible {
                     if !w.clear_sent {
                         w.surf.attach(None, 0, 0);
                         w.surf.commit();
+                        w.prev_rgba.clear();
                         w.clear_sent = true;
+                        flushed = true;
                     }
                     continue;
                 }
@@ -987,9 +1052,14 @@ mod wl {
                 let (pw, ph) = (w.w.max(1) as u32, w.h.max(1) as u32);
                 if w.pixmap.as_ref().is_none_or(|p| p.width() != pw || p.height() != ph) {
                     w.pixmap = Pixmap::new(pw, ph);
+                    w.prev_rgba.clear();
                 }
                 let Some(pm) = w.pixmap.as_mut() else { continue };
                 animating |= t.render(now, pm);
+                let rects = dirty_rects(&w.prev_rgba, pm.data(), pw, ph);
+                if rects.is_empty() {
+                    continue;
+                }
 
                 // Pick or create a free wl_shm buffer
                 if w.bufs.iter().all(|b| b.w != pw || b.h != ph) {
@@ -1022,15 +1092,22 @@ mod wl {
                     }
                     None => continue,
                 };
+                w.prev_rgba.resize(pm.data().len(), 0);
+                w.prev_rgba.copy_from_slice(pm.data());
                 let b = &mut w.bufs[free_idx];
                 let dst = unsafe { std::slice::from_raw_parts_mut(b.ptr, b.len) };
                 rgba_to_bgra(pm.data(), dst);
                 b.busy = true;
                 w.surf.attach(Some(&b.wl_buf), 0, 0);
-                w.surf.damage_buffer(0, 0, pw as i32, ph as i32);
+                for (rx, ry, rw, rh) in rects {
+                    w.surf.damage_buffer(rx as i32, ry as i32, rw as i32, rh as i32);
+                }
                 w.surf.commit();
+                flushed = true;
             }
-            let _ = self.conn.flush();
+            if flushed {
+                let _ = self.conn.flush();
+            }
             animating
         }
 
@@ -1084,6 +1161,7 @@ mod x11 {
         pub show_visible: bool,
         pub input_visible: bool,
         pub pixmap: Option<Pixmap>,
+        pub prev_rgba: Vec<u8>,
         pub bgra: Vec<u8>,
         pub pending_region: Option<PendingRegion>,
     }
@@ -1161,7 +1239,7 @@ mod x11 {
             let _ = self.conn.configure_window(win, &ConfigureWindowAux::new().x(x).y(y).stack_mode(StackMode::ABOVE));
             let _ = self.conn.flush();
 
-            self.windows.push(XWin { show_id, input_id, x, y, w, h, win, gc, show_visible: true, input_visible: true, pixmap: None, bgra: Vec::new(), pending_region: None });
+            self.windows.push(XWin { show_id, input_id, x, y, w, h, win, gc, show_visible: true, input_visible: true, pixmap: None, prev_rgba: Vec::new(), bgra: Vec::new(), pending_region: None });
             Ok((show_id, input_id))
         }
 
@@ -1195,6 +1273,7 @@ mod x11 {
                 w.show_visible = on;
                 if !on {
                     let _ = self.conn.clear_area(false, w.win, 0, 0, w.w.max(1) as u16, w.h.max(1) as u16);
+                    w.prev_rgba.fill(0);
                 }
             } else {
                 w.input_visible = on;
@@ -1254,9 +1333,38 @@ mod x11 {
             let _ = self.conn.flush();
         }
 
+        pub fn any_needs_render(&self, now: Instant, targets: &HashMap<isize, DesktopWindowTarget>) -> bool {
+            self.windows.iter().any(|w| w.show_visible && targets.get(&w.show_id).is_some_and(|t| t.needs_render(now)))
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn upload_rect(conn: &RustConnection, win: Window, gc: Gcontext, max_bytes: usize, rgba: &[u8], bgra: &mut Vec<u8>, pw: u32, rx: u32, ry: u32, rw: u32, rh: u32) {
+            if rw == 0 || rh == 0 {
+                return;
+            }
+            let src_stride = (pw * 4) as usize;
+            let dst_stride = (rw * 4) as usize;
+            let x0 = rx as usize * 4;
+            let x1 = x0 + dst_stride;
+            let max_rows = (max_bytes / dst_stride.max(1)).max(1) as u32;
+            let mut dy = 0u32;
+            while dy < rh {
+                let rows = (rh - dy).min(max_rows);
+                bgra.resize(rows as usize * dst_stride, 0);
+                for row in 0..rows as usize {
+                    let s = (ry + dy + row as u32) as usize * src_stride;
+                    let d = row * dst_stride;
+                    rgba_to_bgra(&rgba[s + x0..s + x1], &mut bgra[d..d + dst_stride]);
+                }
+                let _ = conn.put_image(ImageFormat::Z_PIXMAP, win, gc, rw as u16, rows as u16, rx as i16, (ry + dy) as i16, 0, 32, bgra);
+                dy += rows;
+            }
+        }
+
         pub fn present(&mut self, now: Instant, targets: &HashMap<isize, DesktopWindowTarget>) -> bool {
             let mut animating = false;
             let max_bytes = self.conn.maximum_request_bytes().saturating_sub(256).max(65536);
+            let mut any_uploaded = false;
             for w in &mut self.windows {
                 if !w.show_visible {
                     continue;
@@ -1267,25 +1375,34 @@ mod x11 {
                 }
                 let (pw, ph) = (w.w.max(1) as u32, w.h.max(1) as u32);
                 if w.pixmap.as_ref().is_none_or(|p| p.width() != pw || p.height() != ph) {
+                    if w.pixmap.is_some() {
+                        let _ = self.conn.clear_area(false, w.win, 0, 0, pw as u16, ph as u16);
+                    }
                     w.pixmap = Pixmap::new(pw, ph);
+                    w.prev_rgba.resize((pw * ph * 4) as usize, 0);
+                    w.prev_rgba.fill(0);
                 }
                 let Some(pm) = w.pixmap.as_mut() else { continue };
                 animating |= t.render(now, pm);
-                w.bgra.resize(pm.data().len(), 0);
-                rgba_to_bgra(pm.data(), &mut w.bgra);
-
-                let row_bytes = (pw * 4) as usize;
-                let max_rows = (max_bytes / row_bytes.max(1)).max(1) as u32;
-                let mut y = 0u32;
-                while y < ph {
-                    let rows = (ph - y).min(max_rows);
-                    let start = (y * pw * 4) as usize;
-                    let end = ((y + rows) * pw * 4) as usize;
-                    let _ = self.conn.put_image(ImageFormat::Z_PIXMAP, w.win, w.gc, pw as u16, rows as u16, 0, y as i16, 0, 32, &w.bgra[start..end]);
-                    y += rows;
+                let src = pm.data();
+                let rects = dirty_rects(&w.prev_rgba, src, pw, ph);
+                if !rects.is_empty() {
+                    let stride = pw as usize * 4;
+                    for (rx, ry, rw, rh) in rects {
+                        let x0 = rx as usize * 4;
+                        let x1 = (rx + rw) as usize * 4;
+                        for y in ry..ry + rh {
+                            let s = y as usize * stride;
+                            w.prev_rgba[s + x0..s + x1].copy_from_slice(&src[s + x0..s + x1]);
+                        }
+                        Self::upload_rect(&self.conn, w.win, w.gc, max_bytes, src, &mut w.bgra, pw, rx, ry, rw, rh);
+                    }
+                    any_uploaded = true;
                 }
             }
-            let _ = self.conn.flush();
+            if any_uploaded {
+                let _ = self.conn.flush();
+            }
             animating
         }
 
@@ -1316,6 +1433,22 @@ mod x11 {
         fn handle_event(&mut self, ev: XEvent) {
             let find_id = |wins: &[XWin], win: Window| wins.iter().find(|w| w.win == win).map(|w| (w.input_id, w.x, w.y));
             match ev {
+                XEvent::Expose(e) if e.width > 0 && e.height > 0 => {
+                    let max_bytes = self.conn.maximum_request_bytes().saturating_sub(256).max(65536);
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.win == e.window) {
+                        if w.show_visible {
+                            if let Some(pm) = w.pixmap.as_ref() {
+                                let (pw, ph) = (pm.width(), pm.height());
+                                let rx = (e.x as u32).min(pw);
+                                let ry = (e.y as u32).min(ph);
+                                let rw = (e.width as u32).min(pw - rx);
+                                let rh = (e.height as u32).min(ph - ry);
+                                Self::upload_rect(&self.conn, w.win, w.gc, max_bytes, pm.data(), &mut w.bgra, pw, rx, ry, rw, rh);
+                                let _ = self.conn.flush();
+                            }
+                        }
+                    }
+                }
                 XEvent::MotionNotify(e) => {
                     if let Some((id, wx, wy)) = find_id(&self.windows, e.event) {
                         let (sx, sy) = (wx + e.event_x as i32, wy + e.event_y as i32);
@@ -1549,12 +1682,30 @@ pub fn attach_target(show: isize, target: DesktopWindowTarget) {
     });
 }
 
-pub fn present_all(now: Instant) -> bool {
+pub fn present_all(now: Instant) -> Option<u64> {
     TARGETS.with_borrow(|targets| {
-        BACKEND.with_borrow_mut(|b| match b.as_mut() {
-            Some(Backend::Wayland(wl)) => wl.present(now, targets),
-            Some(Backend::X11(x11)) => x11.present(now, targets),
-            _ => false,
+        BACKEND.with_borrow_mut(|b| {
+            let needs = match b.as_ref() {
+                Some(Backend::Wayland(wl)) => wl.any_needs_render(now, targets),
+                Some(Backend::X11(x11)) => x11.any_needs_render(now, targets),
+                _ => false,
+            };
+            if !needs {
+                return None;
+            }
+            if let Some(last) = LAST_PRESENT.get() {
+                let elapsed = now.saturating_duration_since(last);
+                if elapsed < FRAME_INTERVAL {
+                    return Some((FRAME_INTERVAL - elapsed).as_millis().max(1) as u64);
+                }
+            }
+            let animating = match b.as_mut() {
+                Some(Backend::Wayland(wl)) => wl.present(now, targets),
+                Some(Backend::X11(x11)) => x11.present(now, targets),
+                _ => false,
+            };
+            LAST_PRESENT.set(Some(Instant::now()));
+            animating.then_some(FRAME_INTERVAL.as_millis() as u64)
         })
     })
 }
@@ -1636,5 +1787,24 @@ mod tests {
     #[test]
     fn region_rects_keeps_monitor_local_coords_and_skips_empty() {
         assert_eq!(region_rects(&[(700, 340, 1220, 740, 16), (431, 1041, 565, 1092, 12), (10, 10, 5, 20, 0), (10, 20, 20, 19, 0)]), vec![(700, 340, 521, 401), (431, 1041, 135, 52)]);
+    }
+
+    #[test]
+    fn dirty_rects_finds_tight_changed_bands_and_skips_identical() {
+        let (pw, ph) = (40u32, 80u32);
+        let prev = vec![0u8; (pw * ph * 4) as usize];
+        assert!(dirty_rects(&prev, &prev, pw, ph).is_empty());
+
+        let mut cur = prev.clone();
+        // Band 1: rows 5..7, cols 10..15; Band 2: row 40, cols 2..4 (separated by >16 rows)
+        for y in [5u32, 6] {
+            for x in 10..15 {
+                cur[(y * pw + x) as usize * 4 + 3] = 255;
+            }
+        }
+        for x in 2..4 {
+            cur[(40 * pw + x) as usize * 4] = 99;
+        }
+        assert_eq!(dirty_rects(&prev, &cur, pw, ph), vec![(10, 5, 5, 2), (2, 40, 2, 1)]);
     }
 }
