@@ -9,7 +9,17 @@ license.workspace = true
 
 [dependencies]
 smooth-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 windows.workspace = true
 windows-core.workspace = true
 windows-collections.workspace = true
 windows-future.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+serde_json.workspace = true
+image.workspace = true
+sha2.workspace = true
+libc.workspace = true
+x11rb.workspace = true
+zbus.workspace = true

@@ -9,8 +9,12 @@ use std::time::SystemTime;
 /// Its database, if OpenCode has been used on this computer.
 pub fn database() -> Option<PathBuf> {
     let dir = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let data = dir("XDG_DATA_HOME").or_else(|| Some(dir("USERPROFILE")?.join(r".local\share")))?;
-    Some(data.join(r"opencode\opencode.db")).filter(|f| f.is_file())
+    #[cfg(windows)]
+    let base = dir("USERPROFILE");
+    #[cfg(not(windows))]
+    let base = dir("HOME");
+    let data = dir("XDG_DATA_HOME").or_else(|| Some(base?.join(".local").join("share")))?;
+    Some(data.join("opencode").join("opencode.db")).filter(|f| f.is_file())
 }
 /// Changes whenever something was written.
 pub fn stamp(db: &Path) -> Option<(u64, SystemTime)> {

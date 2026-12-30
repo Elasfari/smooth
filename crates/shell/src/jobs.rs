@@ -13,14 +13,18 @@ use smooth_core::stash::{is_shot, read_text, Picture, StashKind};
 use smooth_core::usage::{self, Plan};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
-use smooth_platform::util::{data_dir, hwnd, thread, to_local};
+#[cfg(windows)]
+use smooth_platform::util::hwnd;
+use smooth_platform::util::{data_dir, thread, to_local};
 use smooth_platform::Post;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows::Win32::Foundation::{LPARAM, WPARAM};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// Which of several answers to the same question counts. A slow one may arrive after a newer one, or after what it is
@@ -78,8 +82,10 @@ pub enum Msg {
     /// The words in a picture, or what went wrong.
     Words(Result<String, String>),
     /// The pointer moves with something dragged out of the stash.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Dragged,
     /// It has been let go; `true` when somebody took it.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Taken(bool),
     /// Nobody was there to hear of the click on a notification of that app.
     Unheard(String),
@@ -157,9 +163,12 @@ impl Link {
         let _ = self.tx.send(m);
         // One wake-up is enough for any number of messages.
         if !self.woken.swap(true, SeqCst) {
+            #[cfg(windows)]
             unsafe {
                 let _ = PostMessageW(Some(hwnd(self.host)), crate::win::WAKE, WPARAM(0), LPARAM(0));
             }
+            #[cfg(not(windows))]
+            crate::win::wakeup();
         }
     }
     /// Call before reading the messages.

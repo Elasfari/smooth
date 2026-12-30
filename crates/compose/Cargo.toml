@@ -7,9 +7,20 @@ rust-version.workspace = true
 authors.workspace = true
 license = "MIT OR Apache-2.0"
 
+[features]
+portable-test = ["dep:tiny-skia", "dep:cosmic-text"]
+
 [dependencies]
 smooth-shapes.workspace = true
 smooth-motion.workspace = true
+tiny-skia = { workspace = true, optional = true }
+cosmic-text = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
 windows.workspace = true
 windows-core.workspace = true
 windows-numerics.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+tiny-skia.workspace = true
+cosmic-text.workspace = true

@@ -23,6 +23,16 @@ windows-numerics = "0.3"
 windows-collections = "0.3"
 windows-future = "0.3"
 windows-core = "=0.62.2"
+tiny-skia = "0.11"
+cosmic-text = "0.12"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "ico"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+x11rb = { version = "0.13", features = ["shape", "randr", "render", "shm"] }
+sha2 = "0.10"
+libc = "0.2"
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 # Pinned: 0.100+ reorganised the whole Win32 surface. Migrate in one go, not by accident.
 [workspace.dependencies.windows]

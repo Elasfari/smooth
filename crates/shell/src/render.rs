@@ -25,19 +25,23 @@ use smooth_core::usage::{Money, Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
+use smooth_platform::Result;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows::core::Result;
+#[cfg(windows)]
 use windows::Win32::System::WinRT::*;
 
 /// `what out.png [light] [contrast] [12h] [many] [en|pl|ru|…] [scale=1.5] [screen=1366x768] [scroll=300] [open=home] [set=status.seconds=true] [wall=picture.jpg] [accent=#rrggbb]`
 /// With an accent the picture is used as it is, so that several views can be put back into one scene. `open`: what is to
 /// be open beside the whole bar, or what its pill tells.
 pub fn run(args: &[String]) -> Result<()> {
-    unsafe {
+    #[cfg(windows)]
+    let _queue = unsafe {
         RoInitialize(RO_INIT_SINGLETHREADED)?;
-        let _queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?
+    };
+    {
         let has = |f: &str| args.iter().any(|a| a == f);
         let val = |f: &str| args.iter().find_map(|a| a.strip_prefix(f)?.strip_prefix('='));
         smooth_core::i18n::set_language(args.iter().find(|a| smooth_core::i18n::find(a).is_some()).map_or("en", |a| a.as_str()));
@@ -95,11 +99,11 @@ pub fn run(args: &[String]) -> Result<()> {
             };
             return layers(&gfx, staged, icons, &dir, &names, scale);
         }
-        let Some(list) = pick(&mut st, name) else {
+        let Some(list) = pick(&gfx, &mut st, name) else {
             eprintln!("unknown view: {name}");
             std::process::exit(2);
         };
-        let open = val("open").and_then(|name| pick(&mut st, name)).and_then(|v| v.into_iter().next()).filter(|w| !matches!(w, What::Island(_)));
+        let open = val("open").and_then(|name| pick(&gfx, &mut st, name)).and_then(|v| v.into_iter().next()).filter(|w| !matches!(w, What::Island(_)));
         // The pill is as wide as before somebody pointed at it.
         if let Some(k) = st.keys.take() {
             let ctx = Ctx { apps: 0, monitor: k.monitor, w: 1920.0, h: 1080.0 };
@@ -112,7 +116,10 @@ pub fn run(args: &[String]) -> Result<()> {
             let (w, h, px) = paint(&gfx, &st, &list, open.as_ref(), screen, scale, scroll)?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             for k in wanted {
+                #[cfg(windows)]
                 let i = crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
+                #[cfg(not(windows))]
+                let i = crate::icons::load(&k, None).or_else(|| demo_icon_pixels(&gfx, &k)).map(|p| Bitmap::new(p.w, p.h, p.bgra));
                 st.icons.borrow_mut().insert(k, i);
             }
             os::image::save_png(std::path::Path::new(&out), &Pixels { w, h, bgra: px })?;
@@ -139,7 +146,8 @@ fn over(st: &State) -> Toast {
     Toast { note, until: Instant::now() + Duration::from_secs(60), to: To::Timer(false) }
 }
 
-fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
+#[cfg_attr(windows, allow(clippy::only_used_in_recursion))]
+fn pick(gfx: &Gfx, st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
@@ -171,7 +179,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             return Some(vec![]);
         }
         "bar-strip" | "bar-windows-strip" => {
-            pick(st, name.strip_suffix("-strip")?);
+            pick(gfx, st, name.strip_suffix("-strip")?);
             st.cfg.bar.backing = Backing::Always;
             return Some(vec![]);
         }
@@ -364,7 +372,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 (r"C:\Windows\System32\SnippingTool.exe", "Snipping Tool"),
                 (r"C:\Windows\System32\mstsc.exe", "Remote Desktop"),
             ] {
-                let Some(p) = crate::icons::load(id, None) else { continue };
+                #[cfg(windows)]
+                let Some(p) = crate::icons::load(id, None) else {
+                    continue;
+                };
+                #[cfg(not(windows))]
+                let Some(p) = crate::icons::load(id, None).or_else(|| demo_icon_pixels(gfx, id)) else {
+                    continue;
+                };
                 let i = st.tray.len();
                 st.icons.borrow_mut().insert(format!("tray:{i}"), Some(Bitmap::new(p.w, p.h, p.bgra.clone())));
                 let mut icon = os::tray::Icon::default();
@@ -675,7 +690,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
     for (n, full) in names.iter().enumerate() {
         let (name, value) = full.split_once(':').unwrap_or((full, ""));
         let mut st = demo();
-        let Some(list) = pick(&mut st, name) else {
+        let Some(list) = pick(gfx, &mut st, name) else {
             eprintln!("unknown view: {name}");
             continue;
         };
@@ -732,7 +747,11 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
                 })?;
                 os::image::save_png(&dir.join(file("")), &Pixels { w, h, bgra })?;
                 for k in st.wanted.borrow_mut().drain() {
-                    icons.entry(k.clone()).or_insert_with(|| crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra)));
+                    #[cfg(windows)]
+                    let next = || crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
+                    #[cfg(not(windows))]
+                    let next = || crate::icons::load(&k, None).or_else(|| demo_icon_pixels(gfx, &k)).map(|p| Bitmap::new(p.w, p.h, p.bgra));
+                    icons.entry(k.clone()).or_insert_with(next);
                 }
             }
             let mut sprites = vec![];
@@ -940,6 +959,44 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: 
 }
 
 /// A made-up day, so that every view has something to show.
+#[cfg(not(windows))]
+fn demo_icon_pixels(gfx: &Gfx, key: &str) -> Option<Pixels> {
+    let (top, bot, glyph) = if key.contains("Explorer") {
+        (rgb(0x3882F6), rgb(0x1D4ED8), g::FOLDER)
+    } else if key.contains("Notepad_8wekyb") {
+        (rgb(0x14B8A6), rgb(0x0F766E), g::TEXT)
+    } else if key.contains("Calculator") {
+        (rgb(0x6366F1), rgb(0x4338CA), g::CALC)
+    } else if key.contains("Paint") {
+        (rgb(0xEC4899), rgb(0xBE185D), g::BRUSH)
+    } else if key.contains("Terminal") {
+        (rgb(0x334155), rgb(0x0F172A), g::CODE)
+    } else if key == "MSEdge" {
+        (rgb(0x0EA5E9), rgb(0x0369A1), g::GLOBE)
+    } else if key == "Notes" {
+        (rgb(0xF59E0B), rgb(0xD97706), g::EDIT)
+    } else if key.contains("immersivecontrolpanel") {
+        (rgb(0x64748B), rgb(0x334155), g::SETTINGS)
+    } else if key.contains("SnippingTool") {
+        (rgb(0x8B5CF6), rgb(0x6D28D9), g::PICTURE)
+    } else if key.contains("Taskmgr") {
+        (rgb(0x10B981), rgb(0x047857), g::CPU)
+    } else if key.contains("mstsc") {
+        (rgb(0x3B82F6), rgb(0x1E40AF), g::SCREEN)
+    } else if key.ends_with(".exe") || key.ends_with(".ini") {
+        (rgb(0x475569), rgb(0x1E293B), g::FILE)
+    } else {
+        return None;
+    };
+    let bgra = gfx
+        .offscreen(64, 64, 1.0, |p| {
+            p.fill_gradient(rect(4.0, 4.0, 56.0, 56.0), 14.0, &[(0.0, top), (1.0, bot)], false);
+            p.icon(glyph, rect(4.0, 4.0, 56.0, 56.0), 30.0, Color::WHITE);
+        })
+        .ok()?;
+    Some(Pixels { w: 64, h: 64, bgra })
+}
+
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
@@ -976,6 +1033,21 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         st.desktops.insert(1, Bitmap::new(p.w, p.h, p.bgra));
     }
     st.colour(dark, st.accent);
+    #[cfg(not(windows))]
+    if st.desktops.is_empty() && accent.is_none() {
+        let (w, h) = (256u32, 144u32);
+        let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+        for _y in 0..h {
+            for x in 0..w {
+                let t = x as f32 / (w - 1) as f32;
+                let r = (0x3a as f32 + (0xb0 - 0x3a) as f32 * t).round() as u8;
+                let g = (0x4a as f32 + (0x68 - 0x4a) as f32 * t).round() as u8;
+                let b = (0x7a as f32 + (0x8c - 0x7a) as f32 * t).round() as u8;
+                bgra.extend_from_slice(&[b, g, r, 255]);
+            }
+        }
+        st.desktops.insert(1, Bitmap::new(w, h, bgra));
+    }
     let app = |id: &str, name: &str, t: &str| os::apps::App { id: id.into(), name: name.into(), target: t.into(), ..Default::default() };
     st.apps = vec![
         app("Microsoft.Windows.Explorer", "Explorer", ""),

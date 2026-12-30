@@ -1,25 +1,46 @@
 //! The threads of T3 Code, from the database it keeps on this computer, and the limits it knows. Nothing is written there.
 use crate::sqlite::Db;
-use crate::util::{read as text, reg_text, system, utf16};
+use crate::util::read as text;
+#[cfg(windows)]
+use crate::util::{reg_text, system, utf16};
 use smooth_core::agents::Row;
 use std::ffi::CStr;
 use std::fs::File;
+#[cfg(windows)]
 use std::io::Read;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::{Command, Stdio};
+#[cfg(windows)]
 use std::sync::mpsc::channel;
+#[cfg(windows)]
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
+#[cfg(windows)]
+use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+#[cfg(windows)]
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 /// The folder of T3 Code.
 pub fn root() -> Option<PathBuf> {
-    std::env::var_os("T3CODE_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".t3")))
+    if let Some(p) = std::env::var_os("T3CODE_HOME") {
+        return Some(PathBuf::from(p));
+    }
+    #[cfg(windows)]
+    {
+        Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".t3"))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".t3"))
+    }
 }
 fn database(root: &Path) -> PathBuf {
-    root.join(r"userdata\statev2.sqlite")
+    root.join("userdata").join("statev2.sqlite")
 }
 
 /// Changes whenever something was written, and costs next to nothing to ask for. `None` when T3 Code has
@@ -63,7 +84,7 @@ pub fn read(root: &Path) -> Option<Vec<Row>> {
 
 /// The address that shows a thread in T3 Code.
 pub fn link(root: &Path, thread: &str) -> Option<String> {
-    let env = text(root.join(r"userdata\environment-id"))?;
+    let env = text(root.join("userdata").join("environment-id"))?;
     let e = smooth_core::search::encode;
     Some(format!("t3code://threads/{}/{}", e(env.trim()), e(thread)))
 }
@@ -72,13 +93,19 @@ pub fn link(root: &Path, thread: &str) -> Option<String> {
 /// computer. Takes a moment when it works in WSL. While nobody wants to see them, nothing is read.
 pub fn limits(wanted: bool) -> Option<Vec<String>> {
     let root = root()?;
-    let settings = root.join(r"userdata\desktop-settings.json");
+    let settings = root.join("userdata").join("desktop-settings.json");
     if !wanted {
         return (settings.exists() || root.join("caches").exists()).then(Vec::new);
     }
-    let wsl = text(settings).and_then(|t| smooth_core::agents::wsl(&t));
-    let here = if wsl.as_ref().is_some_and(|w| w.only) { None } else { files(&root.join("caches")) };
-    let there = wsl.map(|w| in_wsl(w.distro));
+    #[cfg(windows)]
+    let (here, there) = {
+        let wsl = text(settings).and_then(|t| smooth_core::agents::wsl(&t));
+        let here = if wsl.as_ref().is_some_and(|w| w.only) { None } else { files(&root.join("caches")) };
+        let there = wsl.map(|w| in_wsl(w.distro));
+        (here, there)
+    };
+    #[cfg(not(windows))]
+    let (here, there): (Option<Vec<String>>, Option<Vec<String>>) = (files(&root.join("caches")), None);
     (here.is_some() || there.is_some()).then(|| here.into_iter().chain(there).flatten().collect())
 }
 fn files(dir: &Path) -> Option<Vec<String>> {
@@ -88,14 +115,17 @@ fn files(dir: &Path) -> Option<Vec<String>> {
 }
 
 /// Each file with a zero after it.
+#[cfg(windows)]
 const CACHES: &str = r#"for f in "${T3CODE_HOME:-$HOME/.t3}"/caches/*.json; do cat "$f"; printf '\0'; done"#;
 /// What was read there, and when it was last tried.
+#[cfg(windows)]
 struct Kept {
     distro: String,
     files: Vec<String>,
     at: Instant,
 }
 /// Asked at most every five minutes, as it starts two programs.
+#[cfg(windows)]
 fn in_wsl(distro: Option<String>) -> Vec<String> {
     static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
     let Some(distro) = distro.or_else(usual) else { return vec![] };
@@ -113,12 +143,14 @@ fn in_wsl(distro: Option<String>) -> Vec<String> {
     kept.insert(Kept { distro, files, at: Instant::now() }).files.clone()
 }
 /// The distribution Windows takes when nobody says which.
+#[cfg(windows)]
 fn usual() -> Option<String> {
     const LXSS: &str = r"Software\Microsoft\Windows\CurrentVersion\Lxss";
     let id = reg_text(HKEY_CURRENT_USER, LXSS, "DefaultDistribution")?;
     reg_text(HKEY_CURRENT_USER, &format!(r"{LXSS}\{id}"), "DistributionName")
 }
 /// What `wsl.exe` answers, if it does so in time, not at too great length, and all went well.
+#[cfg(windows)]
 fn ask(args: &[&str]) -> Option<Vec<u8>> {
     const MOST: u64 = 8 << 20;
     // With that variable its own words would not be UTF-16.
@@ -139,7 +171,7 @@ fn ask(args: &[&str]) -> Option<Vec<u8>> {
     p.wait().ok()?.success().then_some(b?)
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     #[test]

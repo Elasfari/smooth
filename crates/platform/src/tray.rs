@@ -913,7 +913,8 @@ pub struct Hover {
     over: Option<(Icon, (i32, i32), bool)>,
 }
 impl Hover {
-    pub fn to(&mut self, i: &Icon, x: i32, y: i32, place: RECT) {
+    pub fn to(&mut self, i: &Icon, x: i32, y: i32, place: crate::IntRect) {
+        let place: RECT = place.into();
         // The picture, the text and the place in the list may change meanwhile.
         let same = |o: &Icon| (o.hwnd, o.uid, o.guid, o.callback, o.version) == (i.hwnd, i.uid, i.guid, i.callback, i.version);
         if !self.over.as_ref().is_some_and(|o| same(&o.0)) {
@@ -951,7 +952,8 @@ impl Hover {
 }
 
 /// Tell the icon's owner it was clicked at a point on screen. `place`: where the icon itself is.
-pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
+pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: crate::IntRect) {
+    let place: RECT = place.into();
     unsafe {
         if !reachable(i) {
             return;
@@ -1194,17 +1196,17 @@ mod tests {
         let mut i = Icon { hwnd: id(h), callback: CALLBACK, uid: 3, version: 4, ..Default::default() };
         let mut hover = Hover::default();
         let place = RECT { left: -40, ..Default::default() };
-        hover.to(&i, -30, 20, place);
+        hover.to(&i, -30, 20, place.into());
         assert_eq!(HOVERED.lock().unwrap().as_ref().map(|l| l.place), Some(place));
         i.tip = "new".into();
-        hover.to(&i, -30, 20, place);
+        hover.to(&i, -30, 20, place.into());
         hover.rest();
         hover.rest();
         hover.end();
         hover.end();
         assert!(HOVERED.lock().unwrap().is_none());
         i.version = 0;
-        hover.to(&i, 5, 6, place);
+        hover.to(&i, 5, 6, place.into());
         hover.rest();
         hover.end();
         let _ = unsafe { DestroyWindow(h) };

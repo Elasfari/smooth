@@ -6,6 +6,7 @@ use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
 use crate::win;
+use crate::win::vk::VK_SHIFT;
 use smooth_core::agents::Maker;
 use smooth_core::config::{Island, Several, Tool, Tools};
 use smooth_core::edit::TextBox;
@@ -17,9 +18,8 @@ use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::toast::Click;
 use smooth_core::{feeds, quickadd, rect, Rect};
-use smooth_platform::{apps, audio, clipboard, desks, media, net, notify, power, stats, taskbar, tray, util, vault, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, desks, media, net, notify, power, stats, taskbar, tray, util, vault, wallpaper, wins, IntRect};
 use std::time::{Duration, Instant};
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 
 /// Where an action was started.
 #[derive(Clone, Copy)]
@@ -853,7 +853,7 @@ impl App {
         self.close(false);
         self.starts(id);
         let (x, y) = self.pointer();
-        tray::click(i, tray::Click::Left, x, y, windows::Win32::Foundation::RECT { left: x, top: y, right: x + 1, bottom: y + 1 });
+        tray::click(i, tray::Click::Left, x, y, IntRect { left: x, top: y, right: x + 1, bottom: y + 1 });
         self.unanswered = Some((id.into(), front));
         self.later(Tick::Answer, 1000);
     }

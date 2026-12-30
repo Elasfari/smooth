@@ -149,6 +149,7 @@ fn codex(exe: &Path, dir: &Path, time: Duration) -> Result<Report, Outcome> {
 }
 
 /// The newest Claude Code on this computer.
+#[cfg(windows)]
 fn find_claude() -> Result<PathBuf, Outcome> {
     newest(claude_places(), |p| {
         let says = |what| smooth_platform::wins::says(&p.to_string_lossy(), what);
@@ -156,6 +157,11 @@ fn find_claude() -> Result<PathBuf, Outcome> {
         says("ProductName").filter(|n| n == "Claude Code").and_then(|_| version(&says("ProductVersion")?))
     })
 }
+#[cfg(not(windows))]
+fn find_claude() -> Result<PathBuf, Outcome> {
+    commands().into_iter().map(|d| d.join("claude")).find(|p| p.is_file()).ok_or(Outcome::Missing)
+}
+#[cfg_attr(not(windows), allow(dead_code))]
 fn newest(all: Vec<PathBuf>, about: impl Fn(&Path) -> Option<Version>) -> Result<PathBuf, Outcome> {
     let (v, p) = all.into_iter().filter_map(|p| Some((about(&p)?, p))).max_by_key(|x| x.0).ok_or(Outcome::Missing)?;
     if v >= OLDEST {
@@ -164,17 +170,21 @@ fn newest(all: Vec<PathBuf>, about: impl Fn(&Path) -> Option<Version>) -> Result
         Err(Outcome::Old)
     }
 }
+#[cfg_attr(not(windows), allow(dead_code))]
 fn version(s: &str) -> Option<Version> {
     let mut n = s.split('.').map(|n| n.trim().parse().ok());
     Some([n.next()??, n.next()??, n.next()??])
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn var(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute())
 }
+#[cfg_attr(not(windows), allow(dead_code))]
 fn list(dir: PathBuf) -> impl Iterator<Item = PathBuf> {
     std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())
 }
+#[cfg_attr(not(windows), allow(dead_code))]
 fn named(p: &Path, start: &str) -> bool {
     p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(start))
 }
@@ -182,15 +192,25 @@ fn named(p: &Path, start: &str) -> bool {
 fn commands() -> Vec<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).filter(|d| d.is_absolute()).collect();
-    dirs.extend(var("USERPROFILE").map(|h| h.join(r".local\bin")));
-    dirs.extend(var("APPDATA").map(|d| d.join("npm")));
+    #[cfg(windows)]
+    {
+        dirs.extend(var("USERPROFILE").map(|h| h.join(r".local\bin")));
+        dirs.extend(var("APPDATA").map(|d| d.join("npm")));
+    }
+    #[cfg(not(windows))]
+    if let Some(h) = var("HOME") {
+        dirs.push(h.join(".local/bin"));
+        dirs.push(h.join(".npm-global/bin"));
+    }
     dirs
 }
 /// The folders of an extension for VS Code, and for whatever is made from that.
+#[cfg(windows)]
 fn extensions(start: &str) -> Vec<PathBuf> {
     let editors = var("USERPROFILE").into_iter().flat_map(list).filter(|p| named(p, "."));
     editors.flat_map(|e| list(e.join("extensions"))).filter(|p| named(p, start)).collect()
 }
+#[cfg(windows)]
 fn claude_places() -> Vec<PathBuf> {
     // npm puts a script on the path. The program it starts lies next to it.
     let mut all: Vec<PathBuf> = commands().iter().flat_map(|d| [d.join("claude.exe"), d.join(r"node_modules\@anthropic-ai\claude-code\bin\claude.exe")]).collect();
@@ -208,6 +228,7 @@ fn claude_places() -> Vec<PathBuf> {
     all
 }
 /// The Codex that was installed last. Its file does not say which version it is.
+#[cfg(windows)]
 fn find_codex() -> Option<PathBuf> {
     let mut all: Vec<PathBuf> = commands().iter().map(|d| d.join("codex.exe")).filter(|p| p.is_file()).collect();
     // npm and the extensions keep one for each kind of processor, some folders down.
@@ -216,6 +237,11 @@ fn find_codex() -> Option<PathBuf> {
     }
     all.into_iter().filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p))).max().map(|x| x.1)
 }
+#[cfg(not(windows))]
+fn find_codex() -> Option<PathBuf> {
+    commands().into_iter().map(|d| d.join("codex")).find(|p| p.is_file())
+}
+#[cfg(windows)]
 fn below(dir: PathBuf, deep: u32, found: &mut Vec<PathBuf>) {
     for p in list(dir) {
         if p.is_dir() {
@@ -232,6 +258,7 @@ fn below(dir: PathBuf, deep: u32, found: &mut Vec<PathBuf>) {
 mod tests {
     use super::*;
     /// PowerShell alone can take half a minute to start on a busy machine.
+    #[cfg(windows)]
     const LONG: Duration = Duration::from_secs(180);
 
     #[test]
@@ -256,6 +283,7 @@ mod tests {
         assert_eq!((of(&[]), of(&["", "2.1", "2.x.400"])), (Err(Outcome::Missing), Err(Outcome::Missing)));
     }
     /// A program that does this, in a folder of its own.
+    #[cfg(windows)]
     fn fake(name: &str, script: &str) -> (PathBuf, PathBuf) {
         let dir = std::env::temp_dir().join(format!("smooth-ask-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -264,6 +292,7 @@ mod tests {
         std::fs::write(&exe, format!("@echo off\r\n{script}\r\n")).unwrap();
         (exe, dir)
     }
+    #[cfg(windows)]
     #[test]
     fn never_asks_again_once_it_cost_something() {
         for (name, says, outcome, times) in [
@@ -284,6 +313,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
+    #[cfg(windows)]
     #[test]
     fn talks_with_codex() {
         // Batch files lose a line that comes together with another one.
@@ -312,6 +342,7 @@ Start-Sleep 300"#;
         assert_eq!(codex(&exe, &dir, Duration::from_secs(2)), Err(Outcome::Silent));
         let _ = std::fs::remove_dir_all(dir);
     }
+    #[cfg(windows)]
     #[test]
     fn finds_codex_some_folders_down() {
         let (_, dir) = fake("below", "");

@@ -642,26 +642,36 @@ pub fn tenths(v: f64) -> String {
 pub mod tests {
     use super::*;
     use smooth_core::edit::{Preedit, TextBox};
+    #[cfg(windows)]
     use windows::System::DispatcherQueueController;
+    #[cfg(windows)]
     use windows::Win32::System::WinRT::*;
 
     /// Draws views out of sight, to see what they record.
     pub struct Easel {
         gfx: Rc<smooth_compose::Gfx>,
+        #[cfg(windows)]
         _queue: DispatcherQueueController,
     }
     impl Easel {
         pub fn new() -> Self {
-            // Every test has a thread of its own. When the last one that draws ends, Windows unloads the compositor, although some of its
-            // own threads are still in it, and a test that takes longer dies with them. Somebody using COM all the time keeps it.
-            static STAYS: std::sync::Once = std::sync::Once::new();
-            STAYS.call_once(|| {
-                let _ = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() };
-            });
-            // The compositor wants a queue on its thread.
-            let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
-            let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
-            Self { gfx: smooth_compose::Gfx::new().unwrap(), _queue }
+            #[cfg(windows)]
+            let _queue = {
+                // Every test has a thread of its own. When the last one that draws ends, Windows unloads the compositor, although some of its
+                // own threads are still in it, and a test that takes longer dies with them. Somebody using COM all the time keeps it.
+                static STAYS: std::sync::Once = std::sync::Once::new();
+                STAYS.call_once(|| {
+                    let _ = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() };
+                });
+                // The compositor wants a queue on its thread.
+                let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
+                unsafe { CreateDispatcherQueueController(queue) }.unwrap()
+            };
+            Self {
+                gfx: smooth_compose::Gfx::new().unwrap(),
+                #[cfg(windows)]
+                _queue,
+            }
         }
         pub fn draw(&self, st: &State, ctx: Ctx, (w, h): (f32, f32), view: impl FnOnce(&mut Ui)) -> Out {
             let mut out = Out::default();
