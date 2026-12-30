@@ -535,8 +535,8 @@ impl<'a> Painter<'a> {
 
         let rtl = self.mirrored && reads_rtl(s);
         let align = match t.align {
-            Align::Left if self.mirrored != rtl => Align::Right,
-            Align::Right if self.mirrored != rtl => Align::Left,
+            Align::Left if self.mirrored => Align::Right,
+            Align::Right if self.mirrored => Align::Left,
             other => other,
         };
         let shown_text = shown(s, self.zero(), rtl);
@@ -581,8 +581,11 @@ impl<'a> Painter<'a> {
 
         let mut buf = Buffer::new(&mut fs, Metrics::new(phys_size, phys_lh));
         buf.set_wrap(&mut fs, if wrap { Wrap::WordOrGlyph } else { Wrap::None });
-        buf.set_size(&mut fs, Some(a.w * k), Some(a.h * k));
+        buf.set_size(&mut fs, if wrap { Some(a.w * k) } else { None }, if wrap { Some(a.h * k) } else { None });
         buf.set_text(&mut fs, text_to_draw, Shared::attrs(&fam, weight), Shaping::Advanced);
+        for line in buf.lines.iter_mut() {
+            line.set_align(Some(cosmic_text::Align::Left));
+        }
         buf.shape_until_scroll(&mut fs, false);
 
         let mut box_pt = Point::from_xy(a.x, a.y);
@@ -840,6 +843,32 @@ mod tests {
             let lit = bgra.as_chunks::<4>().0.iter().filter(|px| px[3] > 20).count();
             assert!(lit > 10, "glyph U+{:04X} rendered too few pixels: {lit}", g as u32);
         }
+    }
+
+    #[test]
+    fn centered_rtl_text_stays_centered_inside_box() {
+        let gfx = Gfx::new().unwrap();
+        let pm = gfx
+            .offscreen(240, 60, 1.0, |p| {
+                p.mirror(true);
+                p.text("المحفوظات", rect(20.0, 10.0, 200.0, 40.0), TextStyle { size: 13.0, weight: 600, align: Align::Center, color: Color::WHITE, wrap: false });
+            })
+            .unwrap();
+        let mut min_x = u32::MAX;
+        let mut max_x = 0u32;
+        for y in 0..60u32 {
+            for x in 0..240u32 {
+                let idx = ((y * 240 + x) * 4) as usize;
+                if pm[idx + 3] > 0 {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                }
+            }
+        }
+        assert!(min_x >= 20 && max_x <= 220, "glyphs leaked outside box: {min_x}..{max_x}");
+        let left_margin = min_x - 20;
+        let right_margin = 220 - max_x;
+        assert!(left_margin.abs_diff(right_margin) <= 20, "expected centered RTL text, got margins {left_margin} vs {right_margin} ({min_x}..{max_x})");
     }
 
     #[test]
